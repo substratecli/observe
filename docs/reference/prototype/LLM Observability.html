@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Substrate Observe — LLM Observability</title>
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; }
+  body {
+    background: var(--ink);
+    color: var(--frost);
+    font-family: var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+    position: relative;
+  }
+  /* barely-visible cyan grid — the only texture */
+  body::before {
+    content: "";
+    position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    background-image:
+      linear-gradient(to right, rgba(91,200,240,0.012) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(91,200,240,0.012) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+  #root { position: relative; z-index: 1; }
+  ::selection { background: var(--cyan); color: var(--ink); }
+
+  /* scrollbars — thin, cold */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: var(--ink); }
+  ::-webkit-scrollbar-thumb { background: var(--rule); border: 2px solid var(--ink); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--cyan-deep); }
+
+  select { appearance: none; -webkit-appearance: none; background-image:
+    linear-gradient(45deg, transparent 50%, var(--frost-faint) 50%),
+    linear-gradient(135deg, var(--frost-faint) 50%, transparent 50%);
+    background-position: calc(100% - 14px) calc(50% - 2px), calc(100% - 9px) calc(50% - 2px);
+    background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; padding-right: 30px !important; }
+  select:focus { outline: none; border-color: var(--cyan); }
+  input:focus { outline: none; border-color: var(--cyan); background: var(--cyan-glow); }
+  input::placeholder { color: var(--frost-dim); }
+  button { font-family: inherit; }
+
+  /* interactive states — tonal, no shadow, no scale */
+  .obs-nav:hover { color: var(--frost) !important; background: var(--ink-1) !important; }
+  .obs-tr { transition: background .1s; }
+  .obs-tr:hover td { background: var(--ink-2); }
+  .obs-feed:hover { background: var(--ink-2); }
+
+  /* the only branded motion: pulse for live + cursor blink */
+  .obs-pulse { animation: obs-pulse 1.6s ease-out infinite; }
+  @keyframes obs-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(123,201,127,0.5); }
+    70% { box-shadow: 0 0 0 6px rgba(123,201,127,0); }
+    100% { box-shadow: 0 0 0 0 rgba(123,201,127,0); }
+  }
+  .obs-feed-new { animation: obs-in 1s var(--ease); }
+  @keyframes obs-in { from { background: rgba(91,200,240,0.16); } to { background: transparent; } }
+  .obs-drawer { animation: obs-slide .2s var(--ease); }
+  @keyframes obs-slide { from { transform: translateX(16px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+  @media (prefers-reduced-motion: reduce) {
+    .obs-pulse, .obs-feed, .obs-drawer { animation: none !important; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script src="js/data.js"></script>
+<script type="text/babel" src="js/charts.jsx"></script>
+<script type="text/babel" src="js/components.jsx"></script>
+<script type="text/babel" src="js/screens-monitor.jsx"></script>
+<script type="text/babel" src="js/screens-analyze.jsx"></script>
+<script type="text/babel" src="js/screens-account.jsx"></script>
+<script type="text/babel" src="js/app.jsx"></script>
+</body>
+</html>

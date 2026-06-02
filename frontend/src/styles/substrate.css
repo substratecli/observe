@@ -1,0 +1,571 @@
+/* ============================================================
+   Substrate — substrate.css
+   The single source of truth for color + type tokens.
+   This file copies colors_and_type.css and appends .obs-* 
+   overrides needed for the dashboard screens.
+   ============================================================ */
+
+@import url('https://fonts.googleapis.com/css2?family=Geist:wght@100..900&family=Geist+Mono:wght@100..900&display=swap');
+
+:root {
+  /* ---------- DARK PALETTE — primary (the brand's home) ---------- */
+  --ink:         #050911; /* deepest background */
+  --ink-1:       #0A1320; /* primary surface */
+  --ink-2:       #0F1B2C; /* elevated surface (cards) */
+  --ink-3:       #162437; /* lifted surface (hover) */
+  --rule:        #1F3148; /* primary borders */
+  --rule-soft:   #142036; /* soft dividers */
+  --frost:       #E6F2FD; /* primary text (cold white) */
+  --frost-soft:  #A6BFD6; /* secondary text */
+  --frost-faint: #6E8AA6; /* muted text */
+  --frost-dim:   #4A5F7A; /* disabled / placeholder */
+  --cyan:        #5BC8F0; /* PRIMARY ACCENT — frost cyan */
+  --cyan-bright: #7DD9F5; /* hover / focus */
+  --cyan-deep:   #1E6A8C; /* pressed / dark accent */
+  --cyan-glow:   rgba(91, 200, 240, 0.12); /* accent glow / hover bg */
+  --rust:        #E07A4A; /* warning / critical (sparingly, <5%) */
+  --steel:       #607D8B; /* neutral grey-blue */
+  --green:       #7BC97F; /* success — CLI only */
+  --amber:       #E0B848; /* warning — CLI only */
+
+  /* ---------- MODEL ACCENT PALETTE — per-model chart series ---------- */
+  --model-1:     #8FA6FF; /* periwinkle (e.g. Llama) */
+  --model-2:     #C58BF0; /* violet (e.g. Gemma) */
+  --model-3:     #5BC8F0; /* cyan alias */
+  --model-4:     #7BC97F; /* green alias */
+  --model-5:     #E0B848; /* amber alias */
+  --model-6:     #E07A4A; /* rust alias */
+
+  /* ---------- LIGHT PALETTE — secondary (docs, print, slides) ---------- */
+  --paper:       #F5F7FA; /* primary background (cool paper) */
+  --paper-deep:  #E8EEF4; /* elevated surface */
+  --paper-grain: #EEF2F7; /* subtle texture */
+  --ink-soft:    #2A3A4E; /* secondary text on paper */
+  --ink-muted:   #5A6E85; /* tertiary text on paper */
+  --rule-light:  #C8D4E0; /* borders on paper */
+  --cyan-light:  #1E7AA0; /* accent on paper (darker for legibility) */
+  --cyan-light-deep: #0E5570;
+  --rust-light:  #B45A2E; /* warning on paper */
+
+  /* ---------- TYPE FAMILIES ---------- */
+  --font-display: 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-ui:      'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono:    'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+
+  /* ---------- TYPE SCALE (17px body · ~1.3 ratio) ---------- */
+  --text-xs:   12px;   /* micro, legal */
+  --text-sm:   14px;   /* metadata, captions, micro-UI */
+  --text-base: 17px;   /* body */
+  --text-lg:   21px;   /* lede, large body */
+  --text-xl:   28px;   /* section heads */
+  --text-2xl:  36px;   /* h3 */
+  --text-3xl:  52px;   /* h2 */
+  --text-4xl:  72px;   /* h1 */
+  --text-5xl:  112px;  /* display */
+  --text-6xl:  160px;  /* brand display */
+
+  /* line heights paired to the scale */
+  --lh-xs: 1.4; --lh-sm: 1.5; --lh-base: 1.55; --lh-lg: 1.5;
+  --lh-xl: 1.35; --lh-2xl: 1.2; --lh-3xl: 1.1; --lh-4xl: 1.0;
+  --lh-5xl: 0.95; --lh-6xl: 0.95;
+
+  /* ---------- WEIGHTS ---------- */
+  --w-thin: 200; --w-light: 300; --w-regular: 400; --w-medium: 500;
+  --w-semibold: 600; --w-bold: 700; --w-black: 900;
+
+  /* ---------- SPACE (8px grid, 4px fine) ---------- */
+  --sp-0_5: 4px;  --sp-1: 8px;   --sp-2: 16px;  --sp-3: 24px;
+  --sp-4: 32px;   --sp-6: 48px;  --sp-8: 64px;  --sp-12: 96px;  --sp-16: 128px;
+
+  /* ---------- SHAPE ---------- */
+  --radius-sm: 2px;  /* form controls ONLY */
+  --radius:    0;    /* everything else — square corners */
+  --border:    1px;
+
+  /* ---------- MOTION ---------- */
+  --ease: cubic-bezier(0.2, 0.0, 0.0, 1.0); /* ease-out */
+  --dur-hover: 120ms;
+  --dur-trans: 200ms;
+}
+
+/* ============================================================
+   CSS RESET / BOX-SIZING
+   ============================================================ */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  background: var(--ink);
+  color: var(--frost);
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+  line-height: var(--lh-base);
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* ============================================================
+   SEMANTIC ELEMENT STYLES — DARK THEME
+   ============================================================ */
+
+.substrate {
+  background: var(--ink);
+  color: var(--frost);
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+  line-height: var(--lh-base);
+  font-weight: var(--w-regular);
+  -webkit-font-smoothing: antialiased;
+}
+
+.substrate.paper { background: var(--paper); color: var(--ink); }
+
+/* --- headings --- */
+.substrate h1, .substrate .h1 {
+  font-family: var(--font-display);
+  font-size: var(--text-4xl);
+  line-height: var(--lh-4xl);
+  font-weight: var(--w-bold);
+  letter-spacing: -0.035em;
+  color: var(--frost);
+}
+
+.substrate h2, .substrate .h2 {
+  font-family: var(--font-display);
+  font-size: var(--text-3xl);
+  line-height: var(--lh-3xl);
+  font-weight: var(--w-bold);
+  letter-spacing: -0.035em;
+  color: var(--frost);
+}
+
+.substrate h3, .substrate .h3 {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  line-height: var(--lh-2xl);
+  font-weight: var(--w-semibold);
+  letter-spacing: -0.025em;
+  color: var(--frost);
+}
+
+/* h4 = the micro-caps mono eyebrow used across the brand */
+.substrate h4, .substrate .eyebrow {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--cyan);
+  font-weight: var(--w-semibold);
+}
+
+/* --- body --- */
+.substrate p, .substrate .body {
+  color: var(--frost-soft);
+  font-size: var(--text-base);
+  line-height: var(--lh-base);
+  max-width: 36rem; /* reading column */
+}
+
+.substrate .lede {
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  line-height: var(--lh-lg);
+  color: var(--frost);
+  font-weight: var(--w-regular);
+  letter-spacing: -0.015em;
+  max-width: 44rem;
+}
+
+.substrate strong { color: var(--frost); font-weight: var(--w-semibold); }
+.substrate em { font-style: italic; }
+.substrate .accent { color: var(--cyan); }
+
+/* --- links: underline reserved for links --- */
+.substrate a {
+  color: var(--cyan);
+  text-decoration: none;
+}
+
+.substrate a:hover, .substrate a:focus-visible {
+  color: var(--cyan-bright);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+/* --- code / mono --- */
+.substrate code, .substrate .mono {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: var(--ink);
+  color: var(--cyan-bright);
+  padding: 0.12em 0.4em;
+  border: 1px solid var(--rule-soft);
+  font-weight: var(--w-medium);
+}
+
+/* --- selection --- */
+.substrate ::selection { background: var(--cyan); color: var(--ink); }
+
+/* ============================================================
+   THE MARK — wordmark + cursor
+   <span class="wm"><span>substrate</span><span class="cur"></span></span>
+   Add .blink for interactive contexts. Add .paper for light bg.
+   ============================================================ */
+.wm {
+  font-family: var(--font-display);
+  font-weight: var(--w-black);
+  letter-spacing: -0.04em;
+  color: var(--frost);
+  line-height: 1;
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.wm.bold { font-weight: var(--w-bold); letter-spacing: -0.025em; }
+.wm.med  { font-weight: var(--w-semibold); letter-spacing: -0.015em; }
+.wm.paper { color: var(--ink); }
+
+.cur {
+  display: inline-block;
+  width: 0.5em;
+  height: 0.18em;
+  background: var(--cyan);
+  margin-left: 0.06em;
+  transform: translateY(-0.04em);
+}
+
+.wm.paper .cur { background: var(--cyan-deep); }
+.cur.rust { background: var(--rust); } /* warning/critical contexts only */
+.cur.blink { animation: substrate-blink 1.06s steps(1) infinite; }
+
+@keyframes substrate-blink {
+  0%, 50%      { opacity: 1; }
+  50.01%, 100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cur.blink { animation: none; }
+}
+
+/* ============================================================
+   OBSERVER DASHBOARD OVERRIDES — .obs-* classes
+   ============================================================ */
+
+/* --- App Layout --- */
+.app-layout {
+  display: flex;
+  min-height: 100vh;
+  width: 100%;
+}
+
+.main-content {
+  flex: 1;
+  padding: var(--sp-4);
+  overflow-y: auto;
+}
+
+/* --- Sidebar Navigation (legacy NavSidebar container) --- */
+.obs-nav-legacy {
+  width: 260px;
+  min-width: 260px;
+  background: var(--ink);
+  border-right: 1px solid var(--rule-soft);
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-3) 0;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+.obs-nav-header {
+  padding: 0 var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--rule-soft);
+  margin-bottom: var(--sp-2);
+}
+
+.obs-nav-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  text-decoration: none;
+  color: inherit;
+}
+
+.obs-nav-logo {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
+
+.obs-nav-links {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-0_5);
+}
+
+.obs-nav-item a,
+.obs-nav-item button.nav-link-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  color: var(--frost-soft);
+  text-decoration: none;
+  font-size: var(--text-base);
+  font-weight: var(--w-medium);
+  border-radius: var(--radius-sm);
+  transition: background var(--dur-hover) var(--ease), color var(--dur-hover) var(--ease);
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  width: 100%;
+  font-family: inherit;
+}
+
+.obs-nav-item a:hover,
+.obs-nav-item button.nav-link-btn:hover {
+  background: var(--cyan-glow);
+  color: var(--frost);
+}
+
+.obs-nav-item a.active,
+.obs-nav-item button.nav-link-btn.active {
+  background: var(--cyan-glow);
+  color: var(--cyan);
+  font-weight: var(--w-semibold);
+}
+
+/* --- Cards --- */
+.obs-card {
+  background: var(--ink-2);
+  border: var(--border) solid var(--rule);
+  padding: var(--sp-3);
+}
+
+.obs-card--elevated {
+  background: var(--ink-1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+/* --- Buttons --- */
+.obs-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--text-sm);
+  font-weight: var(--w-medium);
+  font-family: inherit;
+  border: var(--border) solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all var(--dur-hover) var(--ease);
+}
+
+.obs-btn--primary {
+  background: var(--cyan);
+  color: var(--ink);
+  font-weight: var(--w-semibold);
+}
+
+.obs-btn--primary:hover {
+  background: var(--cyan-bright);
+}
+
+.obs-btn--secondary {
+  background: transparent;
+  color: var(--frost-soft);
+  border-color: var(--rule);
+}
+
+.obs-btn--secondary:hover {
+  background: var(--ink-3);
+  color: var(--frost);
+}
+
+/* --- Tables --- */
+.obs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.obs-table thead th {
+  text-align: left;
+  padding: var(--sp-1) var(--sp-2);
+  color: var(--frost-faint);
+  font-weight: var(--w-medium);
+  border-bottom: var(--border) solid var(--rule);
+  font-family: var(--font-mono);
+}
+
+.obs-table tbody td {
+  padding: var(--sp-1) var(--sp-2);
+  color: var(--frost-soft);
+  border-bottom: var(--border) solid var(--rule-soft);
+}
+
+.obs-table tbody tr:hover {
+  background: var(--cyan-glow);
+}
+
+/* --- Select / Form Controls (ONLY elements with radius-sm) --- */
+.obs-select,
+.obs-input {
+  font-family: inherit;
+  font-size: var(--text-sm);
+  color: var(--frost);
+  background: var(--ink-2);
+  border: var(--border) solid var(--rule);
+  border-radius: var(--radius-sm);
+  padding: var(--sp-0_5) var(--sp-1);
+  outline: none;
+  transition: border-color var(--dur-hover) var(--ease);
+}
+
+.obs-select:focus,
+.obs-input:focus {
+  border-color: var(--cyan);
+}
+
+/* --- Metric Card --- */
+.obs-metric-card {
+  background: var(--ink-2);
+  border: var(--border) solid var(--rule);
+  padding: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.obs-metric-value {
+  font-family: var(--font-mono);
+  font-size: var(--text-xl);
+  font-weight: var(--w-semibold);
+  color: var(--frost);
+}
+
+.obs-metric-label {
+  font-size: var(--text-sm);
+  color: var(--frost-faint);
+}
+
+/* --- Grid Background Pattern (barely-visible cyan grid — the only texture) --- */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    linear-gradient(to right, rgba(91, 200, 240, 0.012) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(91, 200, 240, 0.012) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+#root {
+  position: relative;
+  z-index: 1;
+}
+
+body > *:not(body)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.main-content,
+.obs-nav-legacy {
+  position: relative;
+  z-index: 1;
+}
+
+/* --- Screen Container --- */
+.screen-container {
+  max-width: 1400px;
+}
+
+/* --- Eyebrow labels for chart panels --- */
+.chart-eyebrow {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--frost-faint);
+  margin-bottom: var(--sp-2);
+}
+
+/* ============================================================
+   PROTOTYPE GLOBAL STYLES — ported faithfully from
+   "LLM Observability.html" <style> block. Drives the shell,
+   form-control focus, interactive states & branded motion.
+   ============================================================ */
+
+/* --- selection (global) --- */
+::selection { background: var(--cyan); color: var(--ink); }
+
+/* --- scrollbars — thin, cold --- */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--ink); }
+::-webkit-scrollbar-thumb { background: var(--rule); border: 2px solid var(--ink); }
+::-webkit-scrollbar-thumb:hover { background: var(--cyan-deep); }
+
+/* --- native form controls --- */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--frost-faint) 50%),
+    linear-gradient(135deg, var(--frost-faint) 50%, transparent 50%);
+  background-position: calc(100% - 14px) calc(50% - 2px), calc(100% - 9px) calc(50% - 2px);
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 30px !important;
+}
+select:focus { outline: none; border-color: var(--cyan); }
+input:focus { outline: none; border-color: var(--cyan); background: var(--cyan-glow); }
+input::placeholder { color: var(--frost-dim); }
+button { font-family: inherit; }
+
+/* --- interactive states — tonal, no shadow, no scale --- */
+.obs-nav:hover { color: var(--frost) !important; background: var(--ink-1) !important; }
+.obs-tr { transition: background .1s; }
+.obs-tr:hover td { background: var(--ink-2); }
+.obs-feed:hover { background: var(--ink-2); }
+
+/* --- the only branded motion: pulse for live + feed/drawer entrances --- */
+.obs-pulse { animation: obs-pulse 1.6s ease-out infinite; }
+@keyframes obs-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(123, 201, 127, 0.5); }
+  70% { box-shadow: 0 0 0 6px rgba(123, 201, 127, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(123, 201, 127, 0); }
+}
+.obs-feed-new { animation: obs-in 1s var(--ease); }
+@keyframes obs-in {
+  from { background: rgba(91, 200, 240, 0.16); }
+  to { background: transparent; }
+}
+.obs-drawer { animation: obs-slide .2s var(--ease); }
+@keyframes obs-slide {
+  from { transform: translateX(16px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .obs-pulse, .obs-feed, .obs-drawer { animation: none !important; }
+}

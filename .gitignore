@@ -1,0 +1,12 @@
+# Node / frontend
+node_modules/
+frontend/dist/
+
+# Go build artifacts
+backend/substrate-observe
+backend/dist/
+*.tar.gz
+
+# Env / local
+.env
+.DS_Store

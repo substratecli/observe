@@ -1,0 +1,14 @@
+.git
+git
+node_modules
+frontend/node_modules
+backend/node_modules
+*.md
+docs
+postgres
+prometheus
+.DS_Store
+.env
+dist
+*.tar.gz
+backend/substrate-observe

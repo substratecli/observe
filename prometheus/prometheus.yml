@@ -1,0 +1,21 @@
+# Prometheus configuration for Substrate Observe.
+#
+# Point the `litellm` job at your LiteLLM proxy's Prometheus metrics endpoint.
+# LiteLLM exposes metrics on `/metrics` (the default `metrics_path` below).
+#
+# The default target `host.docker.internal:4000` reaches a LiteLLM proxy running
+# on the Docker host (e.g. http://localhost:4000) from inside the Compose network.
+# On Linux this requires the `extra_hosts: ["host.docker.internal:host-gateway"]`
+# entry already set on the prometheus service in docker-compose.yml.
+#
+# If LiteLLM runs as its own Compose service, replace the target with
+# `<service-name>:<port>` instead (e.g. `litellm:4000`).
+
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: 'litellm'
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['host.docker.internal:4000']
