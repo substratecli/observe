@@ -12,7 +12,9 @@ import {
 } from 'react-router-dom';
 import Sidebar, { type RouteId } from './components/Sidebar';
 import Topbar from './components/Topbar';
+import Onboarding from './components/Onboarding';
 import { AppProvider, useApp } from './app/AppContext';
+import { ConnectionProvider } from './app/ConnectionContext';
 import OverviewScreen from './screens/OverviewScreen';
 import LiveScreen from './screens/LiveScreen';
 import ModelsScreen from './screens/ModelsScreen';
@@ -74,20 +76,20 @@ function Shell() {
           onToggleLive={toggleLive}
           showLive={showLive}
         />
-        <div
-          key={route + (showLive ? '' : range)}
-          style={{ padding: '28px 28px 64px', flex: 1 }}
-        >
-          <Routes>
-            <Route path="/" element={<OverviewScreen />} />
-            <Route path="/live" element={<LiveScreen />} />
-            <Route path="/models" element={<ModelsScreen />} />
-            <Route path="/jobs" element={<JobsScreen />} />
-            <Route path="/tools" element={<ToolsScreen />} />
-            <Route path="/costs" element={<CostsScreen />} />
-            <Route path="/settings" element={<SettingsScreen />} />
-            <Route path="*" element={<OverviewScreen />} />
-          </Routes>
+        <div style={{ padding: '28px 28px 64px', flex: 1 }}>
+          <Onboarding />
+          <div key={route + (showLive ? '' : range)}>
+            <Routes>
+              <Route path="/" element={<OverviewScreen />} />
+              <Route path="/live" element={<LiveScreen />} />
+              <Route path="/models" element={<ModelsScreen />} />
+              <Route path="/jobs" element={<JobsScreen />} />
+              <Route path="/tools" element={<ToolsScreen />} />
+              <Route path="/costs" element={<CostsScreen />} />
+              <Route path="/settings" element={<SettingsScreen />} />
+              <Route path="*" element={<OverviewScreen />} />
+            </Routes>
+          </div>
         </div>
       </main>
     </div>
@@ -98,7 +100,9 @@ export default function App() {
   return (
     <BrowserRouter>
       <AppProvider>
-        <Shell />
+        <ConnectionProvider>
+          <Shell />
+        </ConnectionProvider>
       </AppProvider>
     </BrowserRouter>
   );

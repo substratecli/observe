@@ -1,26 +1,82 @@
 /* ============================================================
    Substrate Observe — Live stream screen
    Faithful port of the prototype's LiveScreen({ live, liveBuf, feed }).
-   Props come from useApp(); no hardcoded colours/fonts.
+   Throughput / TTFT / requests panels are driven by a real short-window
+   poll of /api/summary (paused with the live toggle); VRAM, the incoming
+   feed and loaded-models have no Prometheus source and stay mock-badged.
    ============================================================ */
+import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../app/AppContext';
 import { Panel, ModelDot, LiveDot } from '../components';
 import { Sparkline, ArcGauge } from '../components/charts';
+import MockBadge from '../components/states/MockBadge';
 import { CC, FONT } from '../lib/tokens';
 import { fmtInt } from '../lib/format';
+import { api } from '../lib/api';
 import { MODELS, type LivePoint, type Job } from '../lib/mockData';
 
 type LiveLast = Pick<LivePoint, 'tps' | 'vram' | 'ttft'>;
 
+/** One real sample derived from a short-window /api/summary poll. */
+interface LiveSample {
+  tps: number;
+  ttft: number;
+  requests: number;
+}
+
+const WINDOW_SEC = 30; // trailing window each poll measures (> scrape interval)
+const POLL_MS = 5000; // poll cadence while the stream is live
+const MAX_SAMPLES = 60; // rolling buffer length for sparklines
+
 export default function LiveScreen() {
   const { live, liveBuf, feed } = useApp();
 
+  // Real throughput / ttft / request samples polled from the backend.
+  const [samples, setSamples] = useState<LiveSample[]>([]);
+  const [realErr, setRealErr] = useState(false);
+
+  useEffect(() => {
+    if (!live) return; // paused — stop sampling
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const poll = async () => {
+      try {
+        const s = await api.summaryWindow(WINDOW_SEC, { signal: ctrl.signal });
+        if (cancelled) return;
+        setRealErr(false);
+        setSamples((b) => [
+          ...b.slice(-(MAX_SAMPLES - 1)),
+          { tps: s.tokensOut / WINDOW_SEC, ttft: s.ttft * 1000, requests: s.requests },
+        ]);
+      } catch (e) {
+        if (!cancelled && (e as Error).name !== 'AbortError') setRealErr(true);
+      }
+    };
+    poll();
+    const id = window.setInterval(poll, POLL_MS);
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      window.clearInterval(id);
+    };
+  }, [live]);
+
+  const lastReal = samples[samples.length - 1];
+  const tpsSpark: number[] = samples.map((d) => d.tps);
+  const ttftSpark: number[] = samples.map((d) => d.ttft);
+  const reqSpark: number[] = samples.map((d) => d.requests);
+
+  // Render a real live value honouring loading ('···') and error ('—') states —
+  // these panels never show a mock number.
+  const real = (v: number | undefined, render: (n: number) => ReactNode): ReactNode => {
+    if (realErr) return <span style={{ color: CC.frostDim }}>—</span>;
+    if (v === undefined) return <span style={{ color: CC.frostDim }}>···</span>;
+    return render(v);
+  };
+
+  // VRAM still comes from the mock live buffer (no GPU exporter wired).
   const last: LiveLast = liveBuf[liveBuf.length - 1] ?? { tps: 44, vram: 64, ttft: 240 };
-  const tpsSpark: number[] = liveBuf.map((d) => d.tps);
   const vramSpark: number[] = liveBuf.map((d) => d.vram);
-  const ttftSpark: number[] = liveBuf.map((d) => d.ttft);
-  const reqSpark: number[] = liveBuf.map((d) => d.requests);
-  const reqRate: number = liveBuf.slice(-10).reduce((a, d) => a + d.requests, 0);
   const models = MODELS.slice(0, 4);
 
   return (
@@ -37,7 +93,7 @@ export default function LiveScreen() {
             color: CC.frostSoft,
           }}
         >
-          ⚠ stream paused — resume from the topbar to continue sampling at 1 Hz.
+          ⚠ stream paused — resume from the topbar to continue sampling every {POLL_MS / 1000}s.
         </div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 18 }}>
@@ -52,7 +108,7 @@ export default function LiveScreen() {
                 letterSpacing: '-0.01em',
               }}
             >
-              {last.tps.toFixed(1)}
+              {real(lastReal?.tps, (n) => n.toFixed(1))}
             </span>
             <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s</span>
           </div>
@@ -63,7 +119,7 @@ export default function LiveScreen() {
         <Panel title="latency · ttft">
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
             <span style={{ fontFamily: FONT.mono, fontSize: 40, fontWeight: 600, color: CC.frost }}>
-              {Math.round(last.ttft)}
+              {real(lastReal?.ttft, (n) => Math.round(n))}
             </span>
             <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>ms</span>
           </div>
@@ -71,10 +127,10 @@ export default function LiveScreen() {
             <Sparkline data={ttftSpark.length > 1 ? ttftSpark : [0, 0]} height={42} color={CC.amber} />
           </div>
         </Panel>
-        <Panel title="requests / 10s">
+        <Panel title={`requests / ${WINDOW_SEC}s`}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
             <span style={{ fontFamily: FONT.mono, fontSize: 40, fontWeight: 600, color: CC.frost }}>
-              {reqRate}
+              {real(lastReal?.requests, (n) => fmtInt(Math.round(n)))}
             </span>
             <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>req</span>
           </div>
@@ -90,6 +146,7 @@ export default function LiveScreen() {
         </Panel>
         <Panel
           title="vram utilization"
+          right={<MockBadge title="VRAM comes from a local GPU exporter, not LiteLLM" />}
           bodyStyle={{ display: 'flex', justifyContent: 'center', paddingTop: 6, paddingBottom: 6 }}
         >
           <ArcGauge value={last.vram} size={138} sub="48 GB total" />
@@ -104,7 +161,16 @@ export default function LiveScreen() {
           alignItems: 'start',
         }}
       >
-        <Panel title="incoming requests" right={<LiveDot on={live} />} pad={0}>
+        <Panel
+          title="incoming requests"
+          right={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+              <MockBadge title="per-request feed comes from LiteLLM spend-logs, not Prometheus" />
+              <LiveDot on={live} />
+            </span>
+          }
+          pad={0}
+        >
           <div style={{ maxHeight: 420, overflowY: 'auto' }}>
             <div style={{ fontFamily: FONT.mono, fontSize: 12, lineHeight: 1.5 }}>
               {feed.map((f: Job, i: number) => (
@@ -162,7 +228,10 @@ export default function LiveScreen() {
           </div>
         </Panel>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <Panel title="vram timeline">
+          <Panel
+            title="vram timeline"
+            right={<MockBadge title="VRAM comes from a local GPU exporter, not LiteLLM" />}
+          >
             <Sparkline data={vramSpark.length > 1 ? vramSpark : [0, 0]} height={70} color={CC.cyan} />
             <div
               style={{
@@ -178,7 +247,10 @@ export default function LiveScreen() {
               <span>{last.vram.toFixed(1)}% now</span>
             </div>
           </Panel>
-          <Panel title="loaded models">
+          <Panel
+            title="loaded models"
+            right={<MockBadge title="resident/evicted model state needs the LM Studio API" />}
+          >
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {models.map((m, i) => (
                 <div

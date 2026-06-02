@@ -73,6 +73,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/models", h.handleModels)
 	mux.HandleFunc("GET /api/histogram", h.handleHistogram)
 	mux.HandleFunc("GET /api/heatmap", h.handleHeatmap)
+	mux.HandleFunc("GET /api/health/connections", h.handleConnections)
 
 	// PostgreSQL-backed config persistence (tolerant of a nil/disabled store).
 	h.registerConfigRoutes(mux)
@@ -275,6 +276,11 @@ func (h *Handler) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	promQL := buildQuery(def, sel, step, q.Get("raw") == "1")
+	// agg=sum collapses per-label series into one aggregate line (used by area
+	// charts that want a single summed series rather than one path per model).
+	if q.Get("agg") == "sum" {
+		promQL = "sum(" + promQL + ")"
+	}
 
 	params := url.Values{}
 	params.Set("query", promQL)

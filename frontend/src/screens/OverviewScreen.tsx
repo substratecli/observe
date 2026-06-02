@@ -13,6 +13,8 @@ import {
   Status,
   Table,
 } from '../components';
+import MockBadge from '../components/states/MockBadge';
+import DataState from '../components/states/DataState';
 import {
   TimeChart,
   StackedTokens,
@@ -25,6 +27,8 @@ import {
 import type { FmtTime, TimePoint } from '../components/charts';
 import { CC, FONT } from '../lib/tokens';
 import { fmtNum, fmtInt } from '../lib/format';
+import { api, matrixToPoints, type Summary as ApiSummary } from '../lib/api';
+import { useAsync } from '../lib/useAsync';
 import OBS, { type SeriesPoint, type Summary, type ModelStat, type Job, type RangeKey } from '../lib/mockData';
 
 /* Down-sample a series key to at most `n` points for KPI sparklines. */
@@ -73,16 +77,27 @@ function SectionHead({ num, title, right }: SectionHeadProps) {
   );
 }
 
-interface KpiSpec {
+/* A KPI cell is either REAL (value derived from the live /api/summary response)
+   or PLACEHOLDER (mock value + sparkline, flagged with a MockBadge). */
+interface RealCell {
+  kind: 'real';
   label: string;
-  value: ReactNode;
   unit?: string;
+  value: (s: ApiSummary) => ReactNode;
+  sub?: (s: ApiSummary) => ReactNode;
+}
+interface MockCell {
+  kind: 'mock';
+  label: string;
+  unit?: string;
+  value: ReactNode;
   delta: number;
   goodUp: boolean;
   spark: number[];
   sparkColor?: string;
-  sub?: ReactNode;
+  reason: string;
 }
+type Cell = RealCell | MockCell;
 
 const linkBtn: CSSProperties = {
   background: 'transparent',
@@ -113,6 +128,46 @@ const tdMono: CSSProperties = {
 export default function OverviewScreen() {
   const { range, drill } = useApp();
 
+  // Real KPI rollups from the backend (tokens, requests, error rate, ttft, spend).
+  const sum = useAsync((signal) => api.summary(range, { signal }), [range]);
+
+  // Real token throughput: input + output summed series, aligned by timestamp
+  // (both queries share the same step grid; a union keeps points even if one
+  // side is momentarily sparse, defaulting the missing value to 0).
+  const tokens = useAsync(async (signal) => {
+    const [inp, out] = await Promise.all([
+      api.metrics('input_tokens', range, undefined, { agg: 'sum', signal }),
+      api.metrics('output_tokens', range, undefined, { agg: 'sum', signal }),
+    ]);
+    const byT = new Map<number, { t: number; tokensIn: number; tokensOut: number }>();
+    for (const [t, v] of matrixToPoints(inp.data.result[0])) {
+      byT.set(t, { t, tokensIn: v, tokensOut: 0 });
+    }
+    for (const [t, v] of matrixToPoints(out.data.result[0])) {
+      const e = byT.get(t);
+      if (e) e.tokensOut = v;
+      else byT.set(t, { t, tokensIn: 0, tokensOut: v });
+    }
+    return [...byT.values()].sort((a, b) => a.t - b.t);
+  }, [range]);
+
+  // Real TTFT histogram: convert native seconds boundaries to milliseconds.
+  const ttftHist = useAsync(async (signal) => {
+    const buckets = await api.histogram('ttft', range, undefined, { signal });
+    return buckets.map((b) => ({
+      lo: Math.round(b.lo * 1000),
+      hi: b.hi == null ? null : Math.round(b.hi * 1000),
+      count: b.count,
+    }));
+  }, [range]);
+
+  // Real request-volume heatmap: normalise raw counts to 0..1 for the colour lerp.
+  const heat = useAsync(async (signal) => {
+    const grid = await api.heatmap(range, { signal });
+    const max = Math.max(1, ...grid.flat());
+    return grid.map((row) => row.map((v) => v / max));
+  }, [range]);
+
   const series: SeriesPoint[] = OBS.buildSeries(range);
   const s: Summary = OBS.summary(range);
   const models: ModelStat[] = OBS.modelStats(range).sort((a, b) => b.requests - a.requests);
@@ -122,71 +177,72 @@ export default function OverviewScreen() {
   // Bridge the mock data's RangeKey-typed formatter to the chart's wider FmtTime.
   const fmtX: FmtTime = (t, r) => OBS.fmtTime(t, r as RangeKey);
 
-  const kpis: KpiSpec[] = [
+  // Render a REAL KPI value honouring the loading / error / empty contract — a
+  // real card NEVER shows mock numbers; it shows a placeholder glyph instead.
+  const real = (render: (s: ApiSummary) => ReactNode): ReactNode => {
+    if (sum.status === 'loading' && !sum.data) return <span style={{ color: CC.frostDim }}>···</span>;
+    if (sum.status === 'error' || !sum.data) return <span style={{ color: CC.frostDim }}>—</span>;
+    return render(sum.data);
+  };
+
+  const cells: Cell[] = [
     {
+      kind: 'real',
       label: 'tokens processed',
-      value: fmtNum(s.tokensTotal),
-      delta: s.deltas.tokensTotal,
-      goodUp: true,
-      spark: sparkOf(series, 'tokensOut'),
-      sub: `${fmtNum(s.tokensIn)} in · ${fmtNum(s.tokensOut)} out`,
+      value: (d) => fmtNum(d.tokensTotal),
+      sub: (d) => `${fmtNum(d.tokensIn)} in · ${fmtNum(d.tokensOut)} out`,
     },
     {
+      kind: 'real',
       label: 'requests',
-      value: fmtInt(s.requests),
-      delta: s.deltas.requests,
-      goodUp: true,
-      spark: sparkOf(series, 'requests'),
+      value: (d) => fmtInt(d.requests),
     },
     {
+      kind: 'mock',
       label: 'throughput',
-      value: s.tps.toFixed(1),
       unit: 't/s',
+      value: s.tps.toFixed(1),
       delta: s.deltas.tps,
       goodUp: true,
       spark: sparkOf(series, 'tps'),
       sparkColor: CC.green,
+      reason: 'generation t/s is not a LiteLLM metric',
     },
     {
+      kind: 'real',
       label: 'time to first token',
-      value: Math.round(s.ttft),
       unit: 'ms',
-      delta: s.deltas.ttft,
-      goodUp: false,
-      spark: sparkOf(series, 'ttft'),
-      sparkColor: CC.amber,
+      value: (d) => Math.round(d.ttft * 1000),
     },
     {
+      kind: 'mock',
       label: 'vram in use',
-      value: s.vram.toFixed(0),
       unit: '%',
+      value: s.vram.toFixed(0),
       delta: s.deltas.vram,
       goodUp: false,
       spark: sparkOf(series, 'vram'),
+      reason: 'VRAM comes from a local GPU exporter, not LiteLLM',
     },
     {
+      kind: 'real',
       label: 'error rate',
-      value: s.errRate.toFixed(2),
       unit: '%',
-      delta: s.deltas.errRate,
-      goodUp: false,
-      spark: sparkOf(series, 'errRate'),
-      sparkColor: CC.rust,
+      value: (d) => (d.errRate * 100).toFixed(2),
     },
     {
+      kind: 'mock',
       label: 'tool calls',
       value: fmtInt(s.toolCalls),
       delta: s.deltas.toolCalls,
       goodUp: true,
       spark: sparkOf(series, 'toolCalls'),
+      reason: 'tool-call instrumentation is not wired yet',
     },
     {
+      kind: 'real',
       label: 'consumption',
-      value: '$' + s.cost.toFixed(2),
-      delta: s.deltas.cost,
-      goodUp: false,
-      spark: sparkOf(series, 'cost'),
-      sparkColor: CC.cyanBright,
+      value: (d) => '$' + d.spend.toFixed(2),
     },
   ];
 
@@ -202,17 +258,30 @@ export default function OverviewScreen() {
           border: `1px solid ${CC.rule}`,
         }}
       >
-        {kpis.map((k) => (
-          <div key={k.label} style={{ background: CC.ink1 }}>
-            <Kpi
-              label={k.label}
-              value={k.value}
-              unit={k.unit}
-              delta={k.delta}
-              goodUp={k.goodUp}
-              sub={k.sub}
-              spark={<Sparkline data={k.spark} height={30} color={k.sparkColor ?? CC.cyan} />}
-            />
+        {cells.map((c) => (
+          <div key={c.label} style={{ background: CC.ink1 }}>
+            {c.kind === 'real' ? (
+              <Kpi
+                label={c.label}
+                value={real(c.value)}
+                unit={c.unit}
+                sub={c.sub ? real(c.sub) : undefined}
+              />
+            ) : (
+              <Kpi
+                label={
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    {c.label}
+                    <MockBadge title={c.reason} />
+                  </span>
+                }
+                value={c.value}
+                unit={c.unit}
+                delta={c.delta}
+                goodUp={c.goodUp}
+                spark={<Sparkline data={c.spark} height={30} color={c.sparkColor ?? CC.cyan} />}
+              />
+            )}
           </div>
         ))}
       </div>
@@ -236,9 +305,18 @@ export default function OverviewScreen() {
             </div>
           }
         >
-          <StackedTokens data={series} range={range} height={250} fmtX={fmtX} />
+          <DataState
+            status={tokens.status}
+            data={tokens.data}
+            error={tokens.error}
+            onRetry={tokens.reload}
+            isEmpty={(d) => d.length < 2}
+            minHeight={250}
+          >
+            {(d) => <StackedTokens data={d} range={range} height={250} fmtX={fmtX} />}
+          </DataState>
         </Panel>
-        <Panel title="generation speed">
+        <Panel title="generation speed" right={<MockBadge title="generation t/s is not a LiteLLM metric" />}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
             <span style={{ fontFamily: FONT.mono, fontSize: 34, fontWeight: 600, color: CC.frost }}>
               {s.tps.toFixed(1)}
@@ -264,9 +342,12 @@ export default function OverviewScreen() {
         <Panel
           title="model load distribution"
           right={
-            <button onClick={() => drill('models')} style={linkBtn}>
-              view all →
-            </button>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+              <MockBadge title="per-model rollups need a grouped Prometheus query (not wired yet)" />
+              <button onClick={() => drill('models')} style={linkBtn}>
+                view all →
+              </button>
+            </span>
           }
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -297,20 +378,41 @@ export default function OverviewScreen() {
           </div>
         </Panel>
         <Panel title="request volume — 7d × 24h">
-          <Heatmap grid={OBS.heatmap()} height={186} />
+          <DataState
+            status={heat.status}
+            data={heat.data}
+            error={heat.error}
+            onRetry={heat.reload}
+            isEmpty={(g) => g.every((row) => row.every((v) => v === 0))}
+            minHeight={186}
+          >
+            {(g) => <Heatmap grid={g} height={186} />}
+          </DataState>
         </Panel>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 18 }}>
         <Panel title="time to first token — distribution">
-          <Histogram bins={OBS.ttftHistogram(range)} height={186} />
+          <DataState
+            status={ttftHist.status}
+            data={ttftHist.data}
+            error={ttftHist.error}
+            onRetry={ttftHist.reload}
+            isEmpty={(b) => b.length === 0 || b.every((x) => x.count === 0)}
+            minHeight={186}
+          >
+            {(b) => <Histogram bins={b} height={186} />}
+          </DataState>
         </Panel>
         <Panel
           title="recent jobs"
           right={
-            <button onClick={() => drill('jobs')} style={linkBtn}>
-              job history →
-            </button>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+              <MockBadge title="per-request job logs come from LiteLLM spend-logs, not Prometheus" />
+              <button onClick={() => drill('jobs')} style={linkBtn}>
+                job history →
+              </button>
+            </span>
           }
           pad={0}
         >

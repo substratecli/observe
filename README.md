@@ -58,6 +58,10 @@ Services:
 Until a LiteLLM instance is connected, metric endpoints return empty/zero data gracefully and
 the dashboard renders mock telemetry for the prototype screens (see **Placeholders** below).
 
+> **Running a local model (LM Studio / Ollama)?** See **[docs/setup.md](docs/setup.md)** for the
+> full LM Studio → LiteLLM → Prometheus → Observe walkthrough, including the onboarding/connection
+> health flow and which widgets render real vs. mock data.
+
 ---
 
 ## Configuration

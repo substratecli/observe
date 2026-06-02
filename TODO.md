@@ -107,10 +107,10 @@ All items follow this standard format:
 
 - [ ] **PH-TPS** — Generation speed (tokens/sec) throughput / MEDIUM
   - **Type:** Feature
-  - **Description:** Overview "throughput" KPI + "§ 01 generation speed" panel, Live "live throughput", Models "throughput over time" / "speed percentiles". Not a first-class LiteLLM metric.
-  - **Acceptance Criteria:** Derived server-side from `output_tokens / latency` (or `litellm_deployment_latency_per_output_token`) and surfaced via `/api/summary`; placeholder flag removed.
+  - **Description:** Overview "throughput" KPI + "§ 01 generation speed" panel and Models "throughput over time" / "speed percentiles" remain mock. **Live "live throughput" is now real** — derived as `output_tokens / window` from a short-window `/api/summary` poll. True generation t/s is still not a first-class LiteLLM metric.
+  - **Acceptance Criteria:** Overview/Models t/s derived server-side from `output_tokens / latency` (or `litellm_deployment_latency_per_output_token`) and surfaced via `/api/summary`; placeholder flag removed.
   - **Dependencies:** `/api/summary` token+latency rollups (real).
-  - **Status:** Not Started (placeholder rendered with mock data)
+  - **Status:** Partial (Live throughput real; Overview/Models panels still mock)
 
 - [ ] **PH-TOOLS** — Tool calls KPI + entire Tool usage screen / MEDIUM
   - **Type:** Feature | Research
@@ -128,7 +128,7 @@ All items follow this standard format:
 
 - [ ] **PH-LIVE** — Live stream feed + resident/evicted models / MEDIUM
   - **Type:** Feature | Research
-  - **Description:** Live stream screen's 1 Hz incoming-requests feed and "loaded models" (resident/evicted) panel. Needs a streaming/event source and an LM Studio / runtime model-state API.
+  - **Description:** Live stream screen's incoming-requests feed and "loaded models" (resident/evicted) panel remain mock + `MOCK`-badged. (The throughput / TTFT / requests KPI panels are now real, polled from `/api/summary`.) The feed needs a streaming/event source and an LM Studio / runtime model-state API.
   - **Acceptance Criteria:** Feed driven by a real event stream (SSE/websocket over LiteLLM logs); model residency from runtime API; placeholder flag removed.
   - **Dependencies:** Streaming source + LM Studio / runtime API.
   - **Status:** Not Started (placeholder rendered with mock data)
@@ -175,3 +175,4 @@ All items follow this standard format:
 | 4 | ✅ Phase 1 Hardening — fixed Docker build context, SPA `/` 404, brand asset resolution, invalid Prometheus target, screen/layout wiring (verified: frontend build, go build/vet, runtime route smoke tests) | 2026-06-03 |
 | 5 | ✅ Prototype port — 7 screens (Overview/Live/Models/Jobs/Tools/Costs/Settings) + shared shell + 8 visx chart primitives + seeded mock data, ported faithfully to Vite/TS; react-router + AppContext (range/live/drill); placeholders documented in TODO (`PH-*`) | 2026-06-03 |
 | 6 | ✅ Backend metrics proxy (`/api/metrics,instant,summary,models,histogram,heatmap`, stdlib-only) + pgx/v5 config persistence (3 tables, graceful nil-store) + frontend api client (`promql-builder.ts`, `api.ts`); 20/20 vitest, go build/vet/test, runtime smoke all green | 2026-06-03 |
+| 7 | ✅ Real-data wiring (Phase 3–5) — `/api/health/connections` discriminator + onboarding banner; frontend data contract (`useAsync`, `DataState`, `MockBadge`, `ConnectionProvider`); Overview KPIs + token-throughput + TTFT histogram + request heatmap on real Prometheus; Live throughput/TTFT/requests polled from short-window summary; `agg=sum` metrics option; heatmap Mon-first day fix; NaN coercion; `docs/setup.md` LM Studio→LiteLLM→Prometheus walkthrough. 20/20 vitest, go build/vet/test green | 2026-06-03 |

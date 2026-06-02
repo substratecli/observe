@@ -82,6 +82,7 @@ export function metricsQuery(
   win: RangeWindow,
   labels?: LabelFilters,
   raw?: boolean,
+  agg?: 'sum',
 ): string {
   return qs({
     metric,
@@ -90,6 +91,7 @@ export function metricsQuery(
     step: win.step,
     labels: serializeLabels(labels) || undefined,
     raw: raw ? 1 : undefined,
+    agg,
   });
 }
 

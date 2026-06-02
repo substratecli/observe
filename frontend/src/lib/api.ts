@@ -5,6 +5,7 @@
    fall back to mock data (placeholder widgets) cleanly.
    ============================================================ */
 import type { RangeKey } from './mockData';
+import type { Connections } from './connections';
 import {
   rangeToWindow,
   metricsQuery,
@@ -89,10 +90,10 @@ export const api = {
     metric: MetricName,
     range: RangeKey,
     labels?: LabelFilters,
-    opts?: { raw?: boolean; nowMs?: number; signal?: AbortSignal },
+    opts?: { raw?: boolean; agg?: 'sum'; nowMs?: number; signal?: AbortSignal },
   ): Promise<PromResponse<PromMatrixSeries>> {
     const win = rangeToWindow(range, opts?.nowMs);
-    return getJSON(`/metrics?${metricsQuery(metric, win, labels, opts?.raw)}`, opts?.signal);
+    return getJSON(`/metrics?${metricsQuery(metric, win, labels, opts?.raw, opts?.agg)}`, opts?.signal);
   },
 
   /** Instant query → Prometheus vector passthrough. */
@@ -113,10 +114,25 @@ export const api = {
     return getJSON(`/summary?${summaryQuery(win)}`, opts?.signal);
   },
 
+  /** KPI rollups over a short trailing window of `seconds` (live polling). */
+  summaryWindow(
+    seconds: number,
+    opts?: { nowMs?: number; signal?: AbortSignal },
+  ): Promise<Summary> {
+    const end = Math.floor((opts?.nowMs ?? Date.now()) / 1000);
+    const win = { start: end - seconds, end, step: 15 };
+    return getJSON(`/summary?${summaryQuery(win)}`, opts?.signal);
+  },
+
   /** Distinct `model` label values for filter dropdowns. */
   async models(signal?: AbortSignal): Promise<string[]> {
     const { models } = await getJSON<{ models: string[] }>(`/models`, signal);
     return models;
+  },
+
+  /** Dependency health (Prometheus reachability, LiteLLM presence, DB). */
+  connections(signal?: AbortSignal): Promise<Connections> {
+    return getJSON(`/health/connections`, signal);
   },
 
   /** Histogram distribution (ttft / latency) over the window. */
@@ -147,5 +163,8 @@ export const api = {
 /** Flatten a Prometheus matrix into [t(ms), value][] points for one series. */
 export function matrixToPoints(series: PromMatrixSeries | undefined): [number, number][] {
   if (!series) return [];
-  return series.values.map(([t, v]) => [t * 1000, Number(v)]);
+  return series.values.map(([t, v]) => {
+    const n = Number(v);
+    return [t * 1000, Number.isFinite(n) ? n : 0];
+  });
 }

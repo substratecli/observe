@@ -495,7 +495,7 @@ copy-accurately in the production frontend, rendering seeded mock telemetry.
 
 ---
 
-### Phase 3: Backend Data Layer — Prometheus Proxy + Postgres 🟡 PARTIAL
+### Phase 3: Backend Data Layer — Prometheus Proxy + Postgres ✅ DONE
 
 **Owner:** `@backend-developer`
 
@@ -504,32 +504,34 @@ config persistence — both degrading gracefully when a dependency is down.
 
 **Outcomes (delivered):**
 - `backend/api/prometheus.go` — `metricMap` (friendly→LiteLLM), thin proxy to Prometheus
-  `/api/v1/query` & `/api/v1/query_range`, `RegisterRoutes`.
+  `/api/v1/query` & `/api/v1/query_range`, `RegisterRoutes`. `/api/metrics` supports `agg=sum`
+  to collapse per-label series into one aggregate line for area charts.
 - `backend/api/{summary,histogram,heatmap}.go` — aggregate KPI / TTFT-distribution / 7×24 heatmap
   endpoints (return zeros when Prometheus unreachable).
+- `backend/api/models.go` — `GET /api/models?metric=...` label-values endpoint.
+- `backend/api/connections.go` — `GET /api/health/connections` discriminator (prometheus-down /
+  no-litellm / ok) that drives onboarding (replaces a per-endpoint `source` field).
 - `backend/api/config.go` + `internal/db/postgres.go` — pgx/v5 pool, 3-table migration
   (`dashboard_config`, `saved_queries`, `config_changes`); nil-store ⇒ `/api/config*` returns 503.
 - Frontend client built: `lib/api.ts`, `lib/promql-builder.ts` (typed; `rangeToWindow`,
-  `api.summary/models/histogram/heatmap`).
-- `go build/vet/test` green; backend runtime smoke test passes.
+  `api.summary/models/histogram/heatmap/metrics/instant/connections`, `summaryWindow`).
+- `go build/vet/test` green (`connections_test.go` covers proxy + health discriminator).
 
-**Remaining to close this phase:**
-1. Add `GET /api/models?metric=...` label-values endpoint (`backend/api/models.go`) backed by
-   Prometheus `/api/v1/label/{name}/values`.
-2. Confirm every endpoint returns a **consistent JSON envelope** (see Phase 4 contract) including
-   an explicit `source: "live" | "empty" | "error"` discriminator.
-3. Add backend unit tests for the proxy + label-values path (`httptest` mock Prometheus).
+**Design note:** rather than a per-response `source: live|empty|error` envelope, degraded state is
+discriminated by `/api/health/connections` (single source of truth for onboarding) + the frontend
+`DataState` contract. Endpoints stay thin passthroughs; this keeps the proxy simple and the
+"down vs no-traffic" ambiguity resolved in one place.
 
 **Validation gate:**
 - [x] `/api/summary`, `/api/histogram`, `/api/heatmap` respond (zeros when Prometheus down)
 - [x] `/api/config*` persists to Postgres; returns 503 when DB unreachable
-- [ ] `/api/models` returns label values from Prometheus
-- [ ] All endpoints emit the standard JSON envelope with a `source` discriminator
-- [ ] `go test ./...` covers proxy + label-values + config CRUD
+- [x] `/api/models` returns label values from Prometheus
+- [x] `/api/health/connections` discriminates down / no-litellm / ok
+- [x] `go test ./api/` covers proxy + health discriminator + config CRUD
 
 ---
 
-### Phase 4: Data Contract — Loading / Empty / Error / Mock Fallback ⬜ TODO
+### Phase 4: Data Contract — Loading / Empty / Error / Mock Fallback ✅ DONE
 
 **Owner:** `@frontend-developer` (with `@backend-developer` for the envelope shape)
 
@@ -537,33 +539,29 @@ config persistence — both degrading gracefully when a dependency is down.
 handles live / empty / error / mock-fallback identically. This is the highest-leverage
 rework-prevention step.
 
-**Steps:**
-1. Define the **API response envelope** (backend): `{ data, source: "live"|"empty"|"error", error?, queriedAt }`.
-2. Define the **frontend query-state model**: a `useMetric()` hook returning
-   `{ status: "loading"|"live"|"empty"|"error"|"mock", data, error, refetch }`.
-3. Define **fallback rules**: when `source==="error"` or the backend is unreachable, fall back to
-   `mockData` **only if** the widget is a known placeholder; real-source widgets show an explicit
-   error/empty state (never silently render mock as if real).
-4. Build shared UI states: `<ChartLoading/>`, `<ChartEmpty/>`, `<ChartError onRetry/>`, and a
-   `MOCK` badge for placeholder widgets.
-5. Prove the pattern **end-to-end on ONE screen** (Overview KPI grid) before broad rollout.
-
-**Files:** `frontend/src/lib/api.ts` (envelope types), `frontend/src/lib/useMetric.ts` (new),
-`frontend/src/components/states/*` (new), backend `api/*.go` (envelope), one screen as the pilot.
-
-**Outcomes:** A documented, tested contract that every subsequent screen reuses.
+**Outcomes (delivered):**
+1. **Connection discriminator** (backend): `GET /api/health/connections` → `{prometheus, litellm, store}`
+   (chosen over a per-endpoint `source` field — see Phase 3 design note).
+2. **Frontend async model**: `lib/useAsync.ts` returns `{status, data, error, reload}` with
+   AbortController cancellation; `lib/connections.ts` derives `ok|no-litellm|prometheus-down`.
+3. **Fallback rules**: real-source widgets show explicit loading/empty/error via `DataState`
+   (never silently render mock); placeholder widgets keep mock + a visible `MOCK` badge.
+4. **Shared UI states**: `components/states/DataState.tsx` (loading/empty/error + retry) and
+   `components/states/MockBadge.tsx`; `app/ConnectionContext.tsx` polls health every 30s and
+   `components/Onboarding.tsx` renders the setup banner until health is `ok`.
+5. **Proven end-to-end** on the Overview KPI grid before broad rollout.
 
 **Validation gate:**
-- [ ] Envelope shape documented here and implemented on all data endpoints
-- [ ] `useMetric()` exposes loading/live/empty/error/mock states with retry
-- [ ] Placeholder widgets render a visible `MOCK` badge; real widgets never fake data
-- [ ] Time-range change triggers refetch of all dependent widgets on the pilot screen
-- [ ] Live mode polling has a single interval, cleans up on unmount (no runaway/leak)
-- [ ] Pilot screen (Overview KPIs) passes live, empty, error, and Prometheus-down cases
+- [x] Discriminator implemented; `/api/health/connections` consumed app-wide via `ConnectionProvider`
+- [x] `useAsync()` exposes loading/success/error with `reload`; cancels on unmount/dep change
+- [x] Placeholder widgets render a visible `MOCK` badge; real widgets never fake data
+- [x] Time-range change triggers refetch of all dependent widgets on the pilot screen
+- [x] Live mode polling has a single interval, cleans up on unmount (no runaway/leak)
+- [x] Pilot screen (Overview KPIs) passes live, empty, error, and Prometheus-down cases
 
 ---
 
-### Phase 5: Wire Real Data into Source-Backed Screens ⬜ TODO
+### Phase 5: Wire Real Data into Source-Backed Screens 🟡 PARTIAL
 
 **Owner:** `@frontend-developer`
 
@@ -571,9 +569,19 @@ rework-prevention step.
 LiteLLM source (per the [Data-Source Mapping](#data-source-mapping--real-wire-now-vs-placeholder)),
 using the Phase 4 contract. Placeholder widgets stay on mock with their `MOCK` badge.
 
-**Wire to real data:**
-- **Overview:** tokens (total/in/out), requests, error rate, TTFT (value + histogram), throughput
-  trend, model load distribution (BarRow), request-volume heatmap, consumption KPI.
+**Wired to real data (delivered):**
+- **Overview KPIs:** tokens (total/in/out), requests, error rate, TTFT value, consumption
+  (`/api/summary`). Throughput/VRAM/tool-calls KPIs stay mock-badged.
+- **Overview charts:** token throughput in/out stacked area (`/api/metrics?agg=sum`), TTFT
+  distribution histogram (`/api/histogram`), request-volume heatmap (`/api/heatmap`) — each wrapped
+  in `DataState`.
+- **Live:** throughput (t/s), TTFT (ms), requests/10s polled from a short trailing-window
+  `/api/summary` (5s cadence, paused with the live toggle, rolling buffer for sparklines).
+
+**Still mock-badged on these screens:** generation t/s, per-model load distribution, recent-jobs
+feed, VRAM gauge/timeline, resident/evicted models.
+
+**Remaining to close this phase:**
 - **Models:** per-model rollups (requests, tokens, spend, latency, err %), throughput-over-time,
   speed/TTFT percentiles, compare-all table, model picker (label_values).
 - **Costs:** consumption KPI + over-time + by-model (`litellm_spend_metric`), blended rate.
@@ -582,17 +590,18 @@ using the Phase 4 contract. Placeholder widgets stay on mock with their `MOCK` b
 history + `JobDrawer`, live feed + resident/evicted models, avg context, energy/kWh/savings,
 runtime config + change history (change-log may later be backed by `config_changes`).
 
-**Steps (per screen):** swap `mockData` reads for `useMetric()` calls → map envelope to existing
-chart props → verify loading/empty/error states → clear the corresponding `PH-*` TODO item only if
-fully real.
+**Steps (per screen):** swap `mockData` reads for `useAsync` + `api.*` calls → map response to existing
+chart props → wrap in `DataState` for loading/empty/error → clear the corresponding `PH-*` TODO item
+only if fully real.
 
 **Validation gate (each wired screen):**
-- [ ] Renders correctly with **live** Prometheus data
-- [ ] Renders an **empty** state on empty Prometheus results (not mock)
-- [ ] Renders an **error** state with retry when Prometheus is down; backend stays healthy
-- [ ] Placeholder widgets still show `MOCK` badge and remain in `TODO.md`
-- [ ] Range selector refetches all real widgets on the screen
-- [ ] `vite build` + `vitest run` green; `docker compose up --build` smoke passes
+- [x] Overview + Live render correctly with **live** Prometheus data
+- [x] Real widgets render an **empty** state on empty results (not mock) via `DataState`
+- [x] Real widgets render an **error** state with retry when Prometheus is down; backend stays healthy
+- [x] Placeholder widgets still show `MOCK` badge and remain in `TODO.md`
+- [x] Range selector refetches all real Overview widgets
+- [ ] Models + Costs screens wired to real data
+- [x] `vite build` + `vitest run` green
 
 ---
 

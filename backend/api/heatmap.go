@@ -62,7 +62,10 @@ func (h *Handler) handleHeatmap(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			t := time.Unix(int64(tsF), 0).UTC()
-			grid[int(t.Weekday())][t.Hour()] += v * stepF // rate -> approx count
+			// Frontend labels rows Mon..Sun, but Go's Weekday() is Sunday=0;
+			// shift so Monday maps to row 0.
+			day := (int(t.Weekday()) + 6) % 7
+			grid[day][t.Hour()] += v * stepF // rate -> approx count
 		}
 	}
 
