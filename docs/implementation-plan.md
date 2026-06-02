@@ -13,7 +13,7 @@ This document serves as the living implementation guide for building Substrate O
 3. [Architecture Decision Record](#architecture-decision-record)
 4. [Metrics Reference (from LiteLLM source)](#metrics-reference-from-litellm-source)
 5. [UI Screen Specifications](#ui-screen-specifications)
-6. [Implementation Phases](#implementation-phases)
+6. [Implementation Phases — Path to MVP](#implementation-phases--path-to-mvp)
 7. [Deployment & Configuration](#deployment--configuration)
 8. [Testing Strategy](#testing-strategy)
 
@@ -39,9 +39,9 @@ Agentic development tools (Claude Code, GitHub Copilot CLI, Cursor, etc.) route 
 | Metrics source | LiteLLM Proxy `/metrics` endpoint | Built-in Prometheus callback, no custom instrumentation needed |
 | Metrics storage | Prometheus | Battle-tested time-series DB, scrape-driven |
 | Backend | Go (single binary) | Minimal Docker image (~15MB), query proxy layer between React and Prometheus |
-| Frontend | React 18 + Vite + Recharts | Matches mockup design system, proper build tooling |
+| Frontend | React 18 + Vite + visx | Matches mockup design system, hand-built SVG chart primitives, proper build tooling |
 | App metadata | PostgreSQL (`postgresql:16-alpine`) | JSONB support for dynamic label filters, matches production deployment |
-| Deployment | Docker Compose | Three containers: Prometheus + substrate-observe |
+| Deployment | Docker Compose | Three containers: `prometheus` + `postgres` + `substrate-observe` |
 
 ---
 
@@ -129,7 +129,7 @@ During implementation for complex components:
                               ┌──────────────┐                    ┌─────────────┐
                               │   Go Backend  │ ◄──────────────► │ React SPA   │
                               │ (thin proxy,  │    Substrate     │ (React/TSX) │
-                              │  PostgreSQL for│   design         │ Vite + Recharts│
+                              │  PostgreSQL for│   design         │ Vite + visx   │
                               │  app config)  │                    └─────────────┘
                               └──────────────┘
                                       │
@@ -409,108 +409,313 @@ config/model/deploy).
 
 ---
 
-## Implementation Phases
+## Implementation Phases — Path to MVP
 
-### Phase 1: Foundation — Docker Compose + Skeleton
+This is the **living, holistic plan to MVP launch**. It is sequenced to minimise rework:
+**contracts → integration → validation → polish → hardening → release**. Each phase is sized
+to be handed to a sub-agent with a clear boundary, defined outcomes, and validation gates.
 
-**Objective:** All containers running, Go backend health check responding, React app shell rendering Substrate mockup layout.
+### How to execute this plan with sub-agents
 
-**Deliverables:**
+- **Owner** names the custom agent that should drive the phase (`@backend-developer`,
+  `@frontend-developer`, `@test-writer`, `@code-reviewer`). The main agent orchestrates and
+  resolves cross-phase dependencies.
+- **Do not skip validation gates.** A phase is only `DONE` when every checkbox is verified.
+- **Run the Rubber Duck review** (different model) before marking any non-trivial phase complete,
+  and run `@code-reviewer` on staged changes before committing.
+- **Docker Compose smoke test is a recurring gate** — re-run `docker compose up --build` +
+  `curl localhost:8080/health` after every integration phase, not just at the end.
 
-1. **Docker Compose environment** with two services
-2. **Go backend skeleton** with `/health` endpoint and static file serving
-3. **React app shell** matching exact mockup visual design (Substrate dark theme, cyan accents, grid background)
-4. **Navigation component** with `.obs-nav` styling
+### Status legend
 
-#### Key Files for Phase 1
+| Marker | Meaning |
+|--------|---------|
+| ✅ DONE | Implemented and validated |
+| 🟡 IN PROGRESS / PARTIAL | Started; scaffolding exists but not wired/validated |
+| ⬜ TODO | Not started |
 
-| File | Purpose | Reference |
-|------|---------|-----------|
-| `docker-compose.yml` | Define prometheus + substrate-observe services, volume mounts | See [Deployment section](#deployment--configuration) |
-| `prometheus/prometheus.yml` | Scrape config targeting LiteLLM `/metrics` endpoint | User-configurable host/port in env var |
-| `Dockerfile` | Go multi-stage build (golang:1.23-alpine → ~15MB final image) | Standard multi-stage pattern |
-| `backend/go.mod` + `backend/main.go` | Entry point, `/health` endpoint, serve React SPA static files | Minimal Go net/http setup |
-| `frontend/package.json` | Dependencies: React 18, Vite, Recharts | Match mockup stack exactly |
-| `frontend/src/App.tsx` | Router → MonitorScreen \| AnalyzeScreen \| AccountScreen (TypeScript) |
-| `frontend/src/styles/substrate.css` | Copy of `colors_and_type.css` + mockup `.obs-*` overrides | **Must match `docs/reference/colors_and_type.css` exactly** |
-| `frontend/src/components/NavSidebar.tsx` | Left nav with Substrate wordmark (`.wm`) and `.obs-nav` items (TypeScript) |
+### MVP phase map
 
-#### Validation Checks for Phase 1 Completion
-
-- [ ] `docker compose up` starts all containers successfully
-- [ ] `curl localhost:8080/health` returns `{"status":"ok"}`
-- [ ] React app renders in browser with dark theme, cyan accents, Substrate wordmark visible
-- [ ] Nav sidebar shows "Monitor", "Analyze", "Account" items with hover states
-- [ ] Navigation between screens works (URL hash-based routing or route library)
-
----
-
-### Phase 2: LiteLLM Metrics Integration — Charts + Time Ranges
-
-**Objective:** Real data flowing from Prometheus → Go backend → React charts. Dashboard shows actual LiteLLM metrics.
-
-#### Key Files for Phase 2
-
-| File | Purpose | Reference |
-|------|---------|-----------|
-| `backend/api/prometheus.go` | `/api/metrics?query=...&start=...&end=...&step=s` endpoint — proxy to Prometheus `/api/v1/query_range` | Metric translation map from [Architecture section](#metric-translation-map) |
-| `frontend/src/lib/api.ts` | Fetch wrappers for Go backend endpoints (TypeScript) | Standard fetch with error handling |
-| `frontend/src/screens/MonitorScreen.tsx` | Full dashboard: time selector, metric cards, request rate chart, token area chart, latency panel, feed table (TypeScript) | Screen specs in [UI section](#screen-1-monitor--dashboard-overview) |
-| `frontend/src/screens/AnalyzeScreen.tsx` | Drill-down: per-model breakdown, errors by class, cache efficiency (TypeScript) | Screen specs in [UI section](#screen-2-analyze--detailed-analysis) |
-| `frontend/src/components/TimeRangeSelector.tsx` | Real-time \| 24h \| 7d \| 30d \| custom date picker with `<select>` + `<input type="datetime-local">` (TypeScript) | Mockup `.select` styling pattern |
-
-#### Metric Query Flow (Phase 2)
-
-1. Frontend component requests data: `GET /api/metrics?metric=total_requests&start=...&end=...&step=60s`
-2. Go backend translates frontend metric name to actual LiteLLM metric via translation map
-3. Backend calls Prometheus `/api/v1/query_range` with constructed PromQL query
-4. Prometheus returns time-series JSON response
-5. Go backend forwards response to frontend (passthrough, no transformation needed)
-6. Frontend Recharts component renders data points as line/area chart
-
-#### Validation Checks for Phase 2 Completion
-
-- [ ] MonitorScreen displays real metric card values from LiteLLM Proxy
-- [ ] Time range selector changes affect all charts and cards simultaneously
-- [ ] Request rate chart shows actual request volume over selected time range
-- [ ] Token usage area chart renders input/output tokens as stacked areas
-- [ ] AnalyzeScreen per-model bar chart populated from `label_values` query
-- [ ] Error breakdown table shows actual error classes from LiteLLM metrics
+| Phase | Title | Owner | Status |
+|-------|-------|-------|--------|
+| 1 | Foundation — Docker Compose + skeleton | `@backend-developer` + `@frontend-developer` | ✅ DONE |
+| 2 | Prototype port — 7 screens (mock data) | `@frontend-developer` | ✅ DONE |
+| 3 | Backend data layer — Prometheus proxy + Postgres | `@backend-developer` | 🟡 PARTIAL |
+| 4 | Data contract — loading/empty/error/mock fallback | `@frontend-developer` + `@backend-developer` | ⬜ TODO |
+| 5 | Wire real data into source-backed screens | `@frontend-developer` | ⬜ TODO |
+| 6 | Settings persistence + onboarding flow | `@backend-developer` + `@frontend-developer` | ⬜ TODO |
+| 7 | Live LiteLLM validation pass | `@backend-developer` | ⬜ TODO |
+| 8 | Responsive, a11y, error-state polish | `@frontend-developer` | ⬜ TODO |
+| 9 | Test coverage & hardening | `@test-writer` | ⬜ TODO |
+| 10 | Final review & release readiness | `@code-reviewer` | ⬜ TODO |
 
 ---
 
-### Phase 3: Model Context & Polish — Filtering + Config Persistence
+### Phase 1: Foundation — Docker Compose + Skeleton ✅ DONE
 
-**Objective:** Full model-level dimensionality, saved dashboard configs in PostgreSQL (JSONB), responsive design.
+**Objective:** All containers running, Go backend health check responding, React shell rendering the
+Substrate dark-theme layout.
 
-#### Key Files for Phase 3
+**Outcomes (delivered):**
+- `docker-compose.yml` (prometheus + postgres + substrate-observe), multi-stage `Dockerfile`
+  (~15MB final image), `.dockerignore`.
+- Go backend (`backend/main.go`) with `/health` and static SPA serving.
+- React app shell (Vite + TS) with Substrate design tokens, cyan grid background, wordmark.
+- `prometheus/prometheus.yml` scrape config; `postgres/init.sql` bootstrap.
 
-| File | Purpose | Reference |
-|------|---------|-----------|
-| `backend/api/models.go` | `/api/models?metric=...` endpoint — fetches unique label values from Prometheus via `/api/v1/labels` and `/api/v1/series` | Standard Prometheus API pattern |
-| `backend/internal/db/postgres.go` | PostgreSQL initialization with tables: `dashboard_config`, `saved_queries` (pgx/v5 driver) | Schema defined in [Deployment section](#deployment--configuration) |
-| `backend/api/config.go` | CRUD endpoints for dashboard config and saved queries | Standard RESTful patterns |
-| `frontend/src/screens/AccountScreen.tsx` | Settings: prometheus URL, retention period, model exclusions, saved queries (TypeScript) | Screen specs in [UI section](#screen-3-account--settings--configuration) |
-| `frontend/src/lib/config.js` | Save/load dashboard configuration via backend API | Standard fetch wrapper pattern |
+**Validation (all met):**
+- [x] `docker compose up --build` starts all three containers
+- [x] `curl localhost:8080/health` → `{"status":"ok"}`
+- [x] SPA renders dark theme + cyan accents + Substrate wordmark
+- [x] `pg_isready -U substrate -d observe` healthcheck passes (no spurious `database "substrate" does not exist`)
 
-#### PostgreSQL Schema (Phase 3)
+---
 
-Two tables for app-level metadata using pgx/v5 driver:
+### Phase 2: Prototype Port — 7 Screens (mock data) ✅ DONE
 
-**`dashboard_config` table:** Stores global settings applied to all dashboards. Uses JSONB column `filters` for dynamic label filter storage.
+**Objective:** Reproduce the working prototype (`docs/reference/prototype/`) pixel- and
+copy-accurately in the production frontend, rendering seeded mock telemetry.
 
-**`saved_queries` table:** Preset query configurations users can save and load quickly.
+**Outcomes (delivered):**
+- 7 screens: `Overview`, `Live`, `Models`, `Jobs`, `Tools`, `Costs`, `Settings`
+  (`frontend/src/screens/*`).
+- Shared shell: `Sidebar`, `Topbar`, `primitives.tsx`; react-router (7 routes);
+  `app/AppContext.tsx` global state (range / live tick / drill-in / JobDrawer).
+- 8 visx chart primitives (`components/charts/*`): TimeChart, StackedTokens, Sparkline, BarRow,
+  ArcGauge, Histogram, Heatmap, PercentileBar.
+- `lib/mockData.ts` (seeded RNG), `lib/tokens.ts` (no hardcoded hex), `lib/format.ts`.
+- 20 vitest tests passing; `tsc && vite build` clean.
 
-> Full DDL in Phase 3 file list above (`backend/internal/db/postgres.go`).
+**Validation (all met):**
+- [x] Every screen matches prototype structure, copy, and sizing
+- [x] No hardcoded color values — all via `lib/tokens.ts` / `var(--token)`
+- [x] Brand assets used per the [Brand Assets](#brand-assets) table (not invented)
+- [x] All placeholder widgets flagged in `TODO.md` (`PH-*` items)
+- [x] `npm run build` clean; `vitest run` green
 
-#### Validation Checks for Phase 3 Completion
+---
 
-- [ ] Model dropdown on AnalyzeScreen populated dynamically from Prometheus label values
-- [ ] Selecting a model filters all charts to that specific model's data only
-- [ ] AccountScreen settings persist across page reloads (PostgreSQL-backed)
-- [ ] Saved queries appear in dropdown with correct metric and filter context applied
-- [ ] Responsive breakpoints work: sidebar icon-only on tablet, hamburger menu on mobile
-- [ ] `prefers-reduced-motion` respected — animations disabled when user preference set
+### Phase 3: Backend Data Layer — Prometheus Proxy + Postgres 🟡 PARTIAL
+
+**Owner:** `@backend-developer`
+
+**Objective:** Thin Go proxy translating friendly metric names → LiteLLM PromQL, plus PostgreSQL
+config persistence — both degrading gracefully when a dependency is down.
+
+**Outcomes (delivered):**
+- `backend/api/prometheus.go` — `metricMap` (friendly→LiteLLM), thin proxy to Prometheus
+  `/api/v1/query` & `/api/v1/query_range`, `RegisterRoutes`.
+- `backend/api/{summary,histogram,heatmap}.go` — aggregate KPI / TTFT-distribution / 7×24 heatmap
+  endpoints (return zeros when Prometheus unreachable).
+- `backend/api/config.go` + `internal/db/postgres.go` — pgx/v5 pool, 3-table migration
+  (`dashboard_config`, `saved_queries`, `config_changes`); nil-store ⇒ `/api/config*` returns 503.
+- Frontend client built: `lib/api.ts`, `lib/promql-builder.ts` (typed; `rangeToWindow`,
+  `api.summary/models/histogram/heatmap`).
+- `go build/vet/test` green; backend runtime smoke test passes.
+
+**Remaining to close this phase:**
+1. Add `GET /api/models?metric=...` label-values endpoint (`backend/api/models.go`) backed by
+   Prometheus `/api/v1/label/{name}/values`.
+2. Confirm every endpoint returns a **consistent JSON envelope** (see Phase 4 contract) including
+   an explicit `source: "live" | "empty" | "error"` discriminator.
+3. Add backend unit tests for the proxy + label-values path (`httptest` mock Prometheus).
+
+**Validation gate:**
+- [x] `/api/summary`, `/api/histogram`, `/api/heatmap` respond (zeros when Prometheus down)
+- [x] `/api/config*` persists to Postgres; returns 503 when DB unreachable
+- [ ] `/api/models` returns label values from Prometheus
+- [ ] All endpoints emit the standard JSON envelope with a `source` discriminator
+- [ ] `go test ./...` covers proxy + label-values + config CRUD
+
+---
+
+### Phase 4: Data Contract — Loading / Empty / Error / Mock Fallback ⬜ TODO
+
+**Owner:** `@frontend-developer` (with `@backend-developer` for the envelope shape)
+
+**Objective:** Standardise degraded-state behavior **before** wiring screens, so every widget
+handles live / empty / error / mock-fallback identically. This is the highest-leverage
+rework-prevention step.
+
+**Steps:**
+1. Define the **API response envelope** (backend): `{ data, source: "live"|"empty"|"error", error?, queriedAt }`.
+2. Define the **frontend query-state model**: a `useMetric()` hook returning
+   `{ status: "loading"|"live"|"empty"|"error"|"mock", data, error, refetch }`.
+3. Define **fallback rules**: when `source==="error"` or the backend is unreachable, fall back to
+   `mockData` **only if** the widget is a known placeholder; real-source widgets show an explicit
+   error/empty state (never silently render mock as if real).
+4. Build shared UI states: `<ChartLoading/>`, `<ChartEmpty/>`, `<ChartError onRetry/>`, and a
+   `MOCK` badge for placeholder widgets.
+5. Prove the pattern **end-to-end on ONE screen** (Overview KPI grid) before broad rollout.
+
+**Files:** `frontend/src/lib/api.ts` (envelope types), `frontend/src/lib/useMetric.ts` (new),
+`frontend/src/components/states/*` (new), backend `api/*.go` (envelope), one screen as the pilot.
+
+**Outcomes:** A documented, tested contract that every subsequent screen reuses.
+
+**Validation gate:**
+- [ ] Envelope shape documented here and implemented on all data endpoints
+- [ ] `useMetric()` exposes loading/live/empty/error/mock states with retry
+- [ ] Placeholder widgets render a visible `MOCK` badge; real widgets never fake data
+- [ ] Time-range change triggers refetch of all dependent widgets on the pilot screen
+- [ ] Live mode polling has a single interval, cleans up on unmount (no runaway/leak)
+- [ ] Pilot screen (Overview KPIs) passes live, empty, error, and Prometheus-down cases
+
+---
+
+### Phase 5: Wire Real Data into Source-Backed Screens ⬜ TODO
+
+**Owner:** `@frontend-developer`
+
+**Objective:** Replace mock data with real Prometheus data on every widget that has a verified
+LiteLLM source (per the [Data-Source Mapping](#data-source-mapping--real-wire-now-vs-placeholder)),
+using the Phase 4 contract. Placeholder widgets stay on mock with their `MOCK` badge.
+
+**Wire to real data:**
+- **Overview:** tokens (total/in/out), requests, error rate, TTFT (value + histogram), throughput
+  trend, model load distribution (BarRow), request-volume heatmap, consumption KPI.
+- **Models:** per-model rollups (requests, tokens, spend, latency, err %), throughput-over-time,
+  speed/TTFT percentiles, compare-all table, model picker (label_values).
+- **Costs:** consumption KPI + over-time + by-model (`litellm_spend_metric`), blended rate.
+
+**Keep explicit placeholders:** VRAM, generation t/s, tool calls + Tool usage screen, job
+history + `JobDrawer`, live feed + resident/evicted models, avg context, energy/kWh/savings,
+runtime config + change history (change-log may later be backed by `config_changes`).
+
+**Steps (per screen):** swap `mockData` reads for `useMetric()` calls → map envelope to existing
+chart props → verify loading/empty/error states → clear the corresponding `PH-*` TODO item only if
+fully real.
+
+**Validation gate (each wired screen):**
+- [ ] Renders correctly with **live** Prometheus data
+- [ ] Renders an **empty** state on empty Prometheus results (not mock)
+- [ ] Renders an **error** state with retry when Prometheus is down; backend stays healthy
+- [ ] Placeholder widgets still show `MOCK` badge and remain in `TODO.md`
+- [ ] Range selector refetches all real widgets on the screen
+- [ ] `vite build` + `vitest run` green; `docker compose up --build` smoke passes
+
+---
+
+### Phase 6: Settings Persistence + Onboarding Flow ⬜ TODO
+
+**Owner:** `@backend-developer` + `@frontend-developer`
+
+**Objective:** Make connection config editable and persistent, and guide a first-time user through
+connecting LiteLLM / Prometheus from the UI — surfacing connection health via the Phase 4 status model.
+
+**Steps:**
+1. Backend: `GET/PUT /api/config` for dashboard settings (Prometheus URL, retention, model
+   exclusions, saved queries) persisted to `dashboard_config`; record edits in `config_changes`.
+2. Backend: `GET /api/health/connections` reporting Prometheus + Postgres reachability + scrape
+   target status.
+3. Frontend: wire the **Settings** screen `active parameters` form to `/api/config` (Apply/Revert),
+   and back the **Change history** timeline with `config_changes`.
+4. Frontend: **Onboarding** — a first-run banner/modal when no LiteLLM metrics are detected, with
+   step-by-step LiteLLM `success_callback: ["prometheus"]` instructions and a live "connection
+   status" indicator (green when metrics start flowing).
+
+**Files:** `backend/api/config.go`, `backend/api/health.go` (new),
+`frontend/src/screens/SettingsScreen.tsx`, `frontend/src/components/Onboarding*.tsx` (new),
+`frontend/src/lib/config.ts`.
+
+**Validation gate:**
+- [ ] A fresh `docker compose up --build` install is fully configurable from the UI — no manual DB edits
+- [ ] Settings persist across container restart (PostgreSQL-backed)
+- [ ] Config edits appear in the Change history timeline
+- [ ] `/api/health/connections` reflects Prometheus/Postgres up/down accurately
+- [ ] Onboarding appears when no metrics are present and clears once metrics flow
+- [ ] DB down ⇒ config APIs degrade predictably (503), static dashboard still loads
+
+---
+
+### Phase 7: Live LiteLLM Validation Pass ⬜ TODO
+
+**Owner:** `@backend-developer`
+
+**Objective:** Validate the proxy against a **real** LiteLLM instance before polishing — confirm
+metric names, label sets, histogram bucket names, and PromQL assumptions against live data
+(mock data can hide missing labels or renamed metrics).
+
+**Steps:**
+1. Stand up (or point at) a real LiteLLM proxy with the Prometheus callback enabled.
+2. Drive representative traffic; scrape `/metrics` and diff actual metric/label names against the
+   [Metrics Reference](#metrics-reference-from-litellm-source) and `metricMap`.
+3. Fix any divergent metric names, label keys, or histogram bucket assumptions in the proxy/PromQL.
+4. Produce a **confirmed vs unsupported** metrics list and update the Data-Source Mapping +
+   `TODO.md` placeholders accordingly.
+
+**Validation gate:**
+- [ ] Every wired widget shows correct values from real LiteLLM traffic
+- [ ] Metric names, labels, and histogram buckets verified against live `/metrics`
+- [ ] Documented confirmed/unsupported metric list committed to this plan
+- [ ] Bad PromQL / query timeout surfaces an actionable error (not a blank chart)
+
+---
+
+### Phase 8: Responsive, A11y, and Error-State Polish ⬜ TODO
+
+**Owner:** `@frontend-developer`
+
+**Objective:** Make the MVP usable across screen sizes and failure modes.
+
+**Steps:**
+1. Responsive breakpoints per the [Responsive Behavior](#responsive-behavior) table (desktop /
+   tablet icon-rail / mobile hamburger); reflow KPI & stat grids.
+2. Ensure **no screen** has an unhandled loading / empty / error state.
+3. A11y: focus states, keyboard nav for sidebar + JobDrawer, ARIA labels on charts, color-contrast
+   check, `prefers-reduced-motion` disables animations.
+
+**Validation gate:**
+- [ ] Sidebar collapses to icon-rail (tablet) and hamburger (mobile); grids reflow single-column
+- [ ] Every screen handles loading/empty/error with no console errors
+- [ ] Keyboard navigation works for nav + drawer; charts have accessible labels
+- [ ] `prefers-reduced-motion` respected
+- [ ] `vite build` + `vitest run` green
+
+---
+
+### Phase 9: Test Coverage & Hardening ⬜ TODO
+
+**Owner:** `@test-writer`
+
+**Objective:** Lock behavior before release, covering degraded infrastructure — not just happy paths.
+
+**Focus areas:**
+- API fallback behavior (live / empty / error / mock) via `useMetric()`.
+- `promql-builder` correctness (metric + label-filter → PromQL string).
+- Backend proxy + label-values + config CRUD (`httptest` Prometheus, Postgres via testcontainers or
+  ephemeral instance).
+- Screen loading/empty/error rendering (RTL).
+- Docker Compose smoke path (`up --build` → `/health` → seeded query).
+
+**Validation gate:**
+- [ ] Frontend + backend test suites green in CI-equivalent local run
+- [ ] Tests cover Prometheus-down and Postgres-down degraded paths
+- [ ] `promql-builder` and proxy translation have unit coverage
+- [ ] Config persistence verified across a container restart in an integration test
+
+---
+
+### Phase 10: Final Review & Release Readiness ⬜ TODO
+
+**Owner:** `@code-reviewer`
+
+**Objective:** Catch architecture, correctness, and deployment blockers; confirm a reproducible MVP boot.
+
+**Steps:**
+1. `@code-reviewer` pass on the full diff (architecture compliance, thin-proxy pattern, metric
+   correctness, error handling, design-system/brand adherence).
+2. Verify README setup is reproducible from a clean clone.
+3. Finalise known-limitations / placeholder list for the release notes.
+4. Tag the MVP and (optionally) publish the Docker image.
+
+**Validation gate (MVP launch criteria):**
+- [ ] Fresh clone → `docker compose up --build` → dashboard usable end-to-end
+- [ ] Prometheus down ⇒ UI degrades gracefully, backend stays healthy
+- [ ] Postgres down ⇒ config APIs degrade predictably, static dashboard still loads
+- [ ] All real-source screens show real data; all placeholders clearly marked `MOCK`
+- [ ] README + this plan accurately describe setup, limitations, and architecture
+- [ ] Clean `@code-reviewer` review; nothing blocking outstanding
 
 ---
 
@@ -518,7 +723,7 @@ Two tables for app-level metadata using pgx/v5 driver:
 
 ### Docker Compose Structure
 
-Two services defined in `docker-compose.yml`:
+Three services defined in `docker-compose.yml`:
 
 **Service 1: `prometheus`**
 - Image: `prom/prometheus:latest` (or pinned version)
@@ -526,10 +731,16 @@ Two services defined in `docker-compose.yml`:
 - Data volume mount: `prometheus-data:/prometheus` for persistent time-series storage
 - Command override to set retention period (configurable via env var, default 30 days)
 
-**Service 2: `substrate-observe`**
-- Built from local `Dockerfile` (Go backend compiled + nginx serving React SPA static files)
+**Service 2: `postgres`**
+- Image: `postgres:16-alpine`
+- Env: `POSTGRES_USER=substrate`, `POSTGRES_DB=observe` (and password)
+- Data volume mount: `postgres-data:/var/lib/postgresql/data` for persistent dashboard config and saved queries
+- Healthcheck: `pg_isready -U substrate -d observe`
+
+**Service 3: `substrate-observe`**
+- Built from local `Dockerfile` (Go backend compiled, serves the React SPA static files directly — no nginx)
 - Exposes port 8080 for HTTP access
-- Config volume mount: `postgres-data:/var/lib/postgresql/data` for persistent dashboard config and saved queries
+- Env: `PROMETHEUS_URL`, `DATABASE_URL`; `depends_on` a healthy `postgres`
 
 ### Volume Mounts
 
@@ -555,11 +766,14 @@ Prometheus scrape target must point to this endpoint in `prometheus.yml`.
 
 ### Environment Variables
 
-| Variable | Purpose | Default |
-|----------|---------|---------|
-| `PROMETHEUS_URL` | LiteLLM Prometheus `/metrics` endpoint URL | `http://litellm:4000/metrics` |
-| `RETENTION_DAYS` | How long Prometheus retains scraped data | `30` |
-| `LITELLM_HOST` | Host for LiteLLM Admin UI (if referenced in docs) | Not used by dashboard itself |
+| Variable | Service | Purpose | Default |
+|----------|---------|---------|---------|
+| `PROMETHEUS_URL` | substrate-observe | Prometheus **query API** base (backend proxies to `/api/v1/*`) | `http://prometheus:9090` |
+| `DATABASE_URL` | substrate-observe | PostgreSQL connection string for config persistence | `postgresql://substrate:substrate@postgres:5432/observe?sslmode=disable` |
+| `RETENTION_DAYS` | prometheus | How long Prometheus retains scraped data | `30` |
+
+> **Scrape target** (where LiteLLM exposes `/metrics`) is configured in `prometheus/prometheus.yml`,
+> not via `PROMETHEUS_URL`. Default target: `host.docker.internal:4000`.
 
 ---
 
@@ -587,8 +801,8 @@ Prometheus scrape target must point to this endpoint in `prometheus.yml`.
 
 | Scope | What to verify | Test approach |
 |-------|---------------|---------------|
-| Full dashboard flow | Load MonitorScreen → select 7d time range → verify all charts and cards update with correct data | Cypress or Playwright against local `docker compose up` stack with mock Prometheus server returning known test data |
-| Config persistence | Save settings in AccountScreen → reload page → confirm settings persist from PostgreSQL | Docker Compose e2e test, verify postgres data survives container restart |
+| Full dashboard flow | Load Overview → select 7d time range → verify all charts and cards update with correct data | Cypress or Playwright against local `docker compose up` stack with mock Prometheus server returning known test data |
+| Config persistence | Save settings on the Settings screen → reload page → confirm settings persist from PostgreSQL | Docker Compose e2e test, verify postgres data survives container restart |
 
 ---
 
