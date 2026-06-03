@@ -382,7 +382,9 @@ config/model/deploy).
 | Time to first token (value, histogram, p50/p95/p99) | `litellm_llm_api_time_to_first_token_metric` |
 | Latency / percentiles | `litellm_request_total_latency_metric`, `litellm_llm_api_latency_metric` |
 | Consumption / cost (KPI, over-time, by-model) | `litellm_spend_metric` |
-| Per-model rollups (requests, tokens, spend, latency) | group by `model` label |
+| Per-model rollups (requests, tokens, spend, latency) | group by `model` label → `GET /api/models/rollup` |
+| Tokens/sec — decode rate (Overview headline + chart, Live, per-model) | `output_tokens ÷ (total_latency_sum − ttft_sum)` → `GET /api/tps`, `GET /api/summary`; matches LM Studio `tg` |
+| Recent jobs / Job history / `JobDrawer` | LiteLLM `/spend/logs` polled into PostgreSQL `request_logs` → `GET /api/requests` |
 | Request-volume heatmap (7d×24h) | bucketed `total_requests` range query |
 | Model picker / dropdown | Prometheus `label_values(model)` |
 
@@ -391,9 +393,7 @@ config/model/deploy).
 | UI element | Why placeholder / future source |
 |------------|---------------------------------|
 | VRAM in use / footprint / gauge / timeline | local GPU/node exporter (not LiteLLM) |
-| Generation speed (t/s) | not a LiteLLM metric — derive (output_tokens/elapsed) or mock |
 | Tool calls KPI + entire Tool usage screen | needs tool-call instrumentation |
-| Recent jobs / Job history / `JobDrawer` | Prometheus is aggregate; needs LiteLLM spend-logs DB / logging callback |
 | Live stream feed + resident/evicted models | needs streaming source + LM Studio API |
 | Avg context used | not a LiteLLM metric |
 | Costs: energy (kWh), gpu-hours, savings, projected/mo | derived assumptions |

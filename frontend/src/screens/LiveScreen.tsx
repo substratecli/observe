@@ -24,10 +24,10 @@ interface LiveSample {
   requests: number;
 }
 
-const WINDOW_SEC = 30; // trailing window each poll measures — wider window smooths single-request bursts
+const WINDOW_SEC = 15; // trailing window each poll measures (3 scrapes at 5s) — short for a live feel
 const POLL_MS = 2000; // poll cadence while the stream is live (ms)
 const MAX_SAMPLES = 60; // rolling buffer length for sparklines
-const EMA_ALPHA = 0.3; // exponential smoothing factor for the headline TPS number
+const EMA_ALPHA = 0.4; // light smoothing — tames histogram-extrapolation blips without adding lag
 
 export default function LiveScreen() {
   const { live, liveBuf, feed } = useApp();
@@ -35,8 +35,9 @@ export default function LiveScreen() {
   // Real throughput / ttft / request samples polled from the backend.
   const [samples, setSamples] = useState<LiveSample[]>([]);
   const [realErr, setRealErr] = useState(false);
-  // EMA-smoothed TPS so the headline number doesn't jump on every burst.
-  const [smoothedTps, setSmoothedTps] = useState<number | undefined>(undefined);
+  // Lightly-smoothed headline TPS — the 15s window is already an integral, so a
+  // small EMA only clips single-poll extrapolation blips without visible lag.
+  const [headlineTps, setHeadlineTps] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     if (!live) return; // paused — stop sampling
@@ -47,14 +48,12 @@ export default function LiveScreen() {
         const s = await api.summaryWindow(WINDOW_SEC, { signal: ctrl.signal });
         if (cancelled) return;
         setRealErr(false);
-        const rawTps = s.tps;
         setSamples((b) => [
           ...b.slice(-(MAX_SAMPLES - 1)),
-          { tps: rawTps, ttft: s.ttft * 1000, requests: s.requests },
+          { tps: s.tps, ttft: s.ttft * 1000, requests: s.requests },
         ]);
-        // Update EMA: blend new sample into running smoothed value.
-        setSmoothedTps((prev) =>
-          prev === undefined ? rawTps : EMA_ALPHA * rawTps + (1 - EMA_ALPHA) * prev,
+        setHeadlineTps((prev) =>
+          prev === undefined ? s.tps : EMA_ALPHA * s.tps + (1 - EMA_ALPHA) * prev,
         );
       } catch (e) {
         if (!cancelled && (e as Error).name !== 'AbortError') setRealErr(true);
@@ -66,8 +65,7 @@ export default function LiveScreen() {
       cancelled = true;
       ctrl.abort();
       window.clearInterval(id);
-      // Reset smoothed value so it doesn't carry over when the stream is resumed.
-      setSmoothedTps(undefined);
+      setHeadlineTps(undefined);
     };
   }, [live]);
 
@@ -118,12 +116,12 @@ export default function LiveScreen() {
                 letterSpacing: '-0.01em',
               }}
             >
-              {real(smoothedTps, (n) => n.toFixed(1))}
+              {real(headlineTps, (n) => n.toFixed(1))}
             </span>
             <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s</span>
           </div>
           <div style={{ marginTop: 4, fontFamily: FONT.mono, fontSize: 10, color: CC.frostDim }}>
-            {WINDOW_SEC}s rolling avg · smoothed
+            live · {WINDOW_SEC}s window
           </div>
           <div style={{ marginTop: 6 }}>
             <Sparkline data={tpsSpark.length > 1 ? tpsSpark : [0, 0]} height={42} color={CC.green} />

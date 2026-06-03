@@ -12,6 +12,7 @@ import (
 
 	"github.com/substrate-observe/backend/api"
 	"github.com/substrate-observe/backend/internal/db"
+	"github.com/substrate-observe/backend/internal/litellm"
 )
 
 func main() {
@@ -36,6 +37,17 @@ func main() {
 	// the metrics-proxy endpoints keep working without a database.
 	store := db.New(context.Background())
 	defer store.Close()
+
+	// Optionally poll LiteLLM's /spend/logs into request_logs so the Job History
+	// screen is served from our own store. No-op unless LITELLM_URL is set and
+	// the store is enabled. Tied to a cancellable context for graceful shutdown.
+	pollerCtx, cancelPoller := context.WithCancel(context.Background())
+	defer cancelPoller()
+	if litellmURL := os.Getenv("LITELLM_URL"); litellmURL != "" {
+		client := litellm.NewClient(litellmURL, os.Getenv("LITELLM_MASTER_KEY"))
+		litellm.StartPoller(pollerCtx, client, store, 30*time.Second)
+		log.Printf("LiteLLM request-log poller configured for %s", litellmURL)
+	}
 
 	// Register the thin-proxy API layer (replaces the old /api/ stub).
 	apiHandler := api.NewHandler(promURL)
