@@ -15,6 +15,7 @@ type summaryResponse struct {
 	ErrRate     float64 `json:"errRate"` // fraction 0..1 (failed / total)
 	TTFT        float64 `json:"ttft"`    // mean time-to-first-token, seconds
 	Spend       float64 `json:"spend"`   // USD
+	TPS         float64 `json:"tps"`     // output tokens per second over the selected window
 }
 
 // handleSummary computes KPI rollups over the [start,end] window.
@@ -67,6 +68,14 @@ func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
 		errRate = failed / requests
 	}
 
+	// Compute tokens/sec (TPS) as outputTokens / windowSeconds. Returns 0 when
+	// there is no output token data or the window duration is zero.
+	windowSecs := endF - startF
+	tps := 0.0
+	if windowSecs > 0 {
+		tps = tokensOut / windowSecs
+	}
+
 	writeJSON(w, http.StatusOK, summaryResponse{
 		TokensIn:    tokensIn,
 		TokensOut:   tokensOut,
@@ -75,5 +84,6 @@ func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
 		ErrRate:     errRate,
 		TTFT:        ttft,
 		Spend:       spend,
+		TPS:         tps,
 	})
 }

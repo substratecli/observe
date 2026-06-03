@@ -1,44 +1,59 @@
 /* ============================================================
-   Substrate Observe — Config & changes screen
-   Faithful port of the prototype's SettingsScreen().
-   Takes no props; runtime config form is local state.
-   No hardcoded colours/fonts — tokens only.
+   Substrate Observe  Settings screen wired to /api/config endpoints.
+   Loads dashboard config from PostgreSQL on mount, persists changes via PUT.
+   Gracefully handles 503 (DB not ready) with a visible message.
+   No hardcoded colours -- CC tokens only.
    ============================================================ */
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Panel } from '../components';
 import { CC, FONT } from '../lib/tokens';
-import { MODELS, CHANGES, type Change } from '../lib/mockData';
+import { api, ApiError } from '../lib/api';
 
-interface Cfg {
-  default_model: string;
-  context_length: string;
-  max_concurrent: string;
-  gpu_layers: string;
-  flash_attention: string;
-  quantization: string;
+// ---- Types ---------------------------------------------------------------
+
+interface DbStatus {
+  ready: boolean;      // true when config loaded successfully
+  loading: boolean;    // initial fetch in progress
+  error: string | null; // 503 or other errors surfaced to the user
 }
 
-type CfgKey = keyof Cfg;
+// Default values shown before any real config is loaded.
+const DEFAULTS: Record<string, string> = {
+  prometheus_url: 'http://localhost:9090',
+  litellm_endpoint: '',
+  retention_hours: '72',
+};
 
-interface Field {
-  k: CfgKey;
+type FieldDef = {
+  key: string;
   label: string;
-  opts: string[];
-}
+  placeholder?: string;
+  helpText?: string;
+  type?: 'text' | 'select';
+  options?: string[]; // for select fields
+};
 
-const selStyle: CSSProperties = {
+// ---- Helpers -------------------------------------------------------------
+
+const inputStyle: CSSProperties = {
   background: CC.ink2,
   color: CC.frost,
   border: `1px solid ${CC.rule}`,
   borderRadius: 'var(--radius-sm)',
   padding: '8px 11px',
   fontFamily: FONT.mono,
-  fontSize: 12.5,
-  cursor: 'pointer',
+  fontSize: 13,
+  width: '100%',
+  boxSizing: 'border-box',
 };
 
-/* ---- local section head (prototype § marker) ---- */
+const selStyle: CSSProperties = {
+  ...inputStyle,
+  cursor: 'pointer',
+  minWidth: 180,
+};
+
 function SectionHead({ num, title, right }: { num: string; title: string; right?: ReactNode }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 16, margin: '4px 0 2px' }}>
@@ -51,7 +66,7 @@ function SectionHead({ num, title, right }: { num: string; title: string; right?
           fontWeight: 600,
         }}
       >
-        § {num}
+        {'\u00A7'} {num}
       </span>
       <h2
         style={{
@@ -71,215 +86,262 @@ function SectionHead({ num, title, right }: { num: string; title: string; right?
   );
 }
 
-const kindColor: Record<string, string> = {
-  config: CC.cyan,
-  model: CC.amber,
-  deploy: CC.green,
-};
+// ---- Status banner -------------------------------------------------------
 
-function ago(t: number): string {
-  const m = Math.round((Date.now() - t) / 60000);
-  if (m < 60) return m + 'm ago';
-  const h = Math.round(m / 60);
-  if (h < 24) return h + 'h ago';
-  return Math.round(h / 24) + 'd ago';
+function DbStatusBanner({ status }: { status: DbStatus }) {
+  if (status.loading) return null;
+  if (!status.ready && !status.error) return null;
+
+  const isWarning = !status.ready && status.error?.includes('503');
+
+  return (
+    <div
+      style={{
+        background: isWarning ? `${CC.amber}22` : CC.rust + '22',
+        border: `1px solid ${isWarning ? CC.amber : CC.rust}`,
+        borderRadius: 'var(--radius-sm)',
+        padding: '10px 14px',
+        fontFamily: FONT.mono,
+        fontSize: 12.5,
+        color: isWarning ? CC.amber : CC.rust,
+        lineHeight: 1.6,
+      }}
+    >
+      {isWarning
+        ? '\u26A0 Database not available -- config persistence disabled. Prometheus and LiteLLM endpoints will only apply after database is running.'
+        : `Config error: ${status.error}`}
+    </div>
+  );
 }
 
-export default function SettingsScreen() {
-  const [cfg, setCfg] = useState<Cfg>({
-    default_model: 'qwen25-coder-32b',
-    context_length: '32768',
-    max_concurrent: '4',
-    gpu_layers: 'all',
-    flash_attention: 'on',
-    quantization: 'Q5_K_M',
-  });
+// ---- Main Screen ---------------------------------------------------------
 
-  const fields: Field[] = [
-    { k: 'default_model', label: 'default model', opts: MODELS.map((m) => m.id) },
-    { k: 'context_length', label: 'context length', opts: ['8192', '16384', '32768', '65536', '131072'] },
-    { k: 'max_concurrent', label: 'max concurrent requests', opts: ['1', '2', '4', '8'] },
-    { k: 'gpu_layers', label: 'gpu layers offloaded', opts: ['0', '16', '33', 'all'] },
-    { k: 'flash_attention', label: 'flash attention', opts: ['on', 'off'] },
-    { k: 'quantization', label: 'default quantization', opts: ['Q4_K_M', 'Q5_K_M', 'Q6_K', 'Q8_0'] },
+export default function SettingsScreen() {
+  const [config, setConfig] = useState<Record<string, string>>({ ...DEFAULTS });
+  const [draft, setDraft] = useState<Record<string, string>>({ ...DEFAULTS });
+  const [dbStatus, setDbStatus] = useState<DbStatus>({ ready: false, loading: true, error: null });
+  const [saving, setSaving] = useState(false);
+
+  // Load config from PostgreSQL on mount.
+  useEffect(() => {
+    let cancelled = false;
+    setDbStatus({ ready: false, loading: true, error: null });
+
+    api.getConfig().then(
+      (cfg) => {
+        if (cancelled) return;
+        const merged = { ...DEFAULTS, ...cfg };
+        setConfig(merged);
+        setDraft(merged);
+        setDbStatus({ ready: true, loading: false, error: null });
+      },
+      (err) => {
+        if (cancelled) return;
+        // 503 = DB not ready -- show warning but keep defaults visible.
+        const isUnavailable = err instanceof ApiError && err.status === 503;
+        setConfig({ ...DEFAULTS });
+        setDraft({ ...DEFAULTS });
+        setDbStatus({
+          ready: !isUnavailable,
+          loading: false,
+          error: isUnavailable ? null : ((err as Error).message ?? null),
+        });
+      },
+    );
+
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleSave = useCallback(async () => {
+    setSaving(true);
+    try {
+      const fullConfig = await api.setConfig(draft);
+      setConfig(fullConfig);
+      setDbStatus({ ready: true, loading: false, error: null });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 503) {
+        setDbStatus((s) => ({ ...s, ready: false, error: 'Database unavailable -- changes will not persist until the database is running.' }));
+      } else {
+        setDbStatus((s) => ({ ...s, error: (err as Error).message ?? 'Failed to save config' }));
+      }
+    } finally {
+      setSaving(false);
+    }
+  }, [draft]);
+
+  const handleRevert = () => {
+    setDraft({ ...config });
+  };
+
+  // Define the visible configuration fields.
+  const fields: FieldDef[] = [
+    {
+      key: 'prometheus_url',
+      label: 'Prometheus URL',
+      placeholder: 'http://localhost:9090',
+      helpText: 'URL of the Prometheus instance scraping LiteLLM proxy metrics.',
+    },
+    {
+      key: 'litellm_endpoint',
+      label: 'LiteLLM Proxy Endpoint',
+      placeholder: 'http://localhost:4000',
+      helpText: 'Base URL of the LiteLLM proxy (used for model discovery and onboarding).',
+    },
+    {
+      key: 'retention_hours',
+      label: 'Data Retention (hours)',
+      type: 'select' as const,
+      options: ['24', '48', '72', '168', '720'],
+      helpText: 'Number of hours of metric data to retain in Prometheus.',
+    },
   ];
+
+  // Collect all keys currently stored so the snapshot panel shows everything.
+  const configKeys = Object.keys(config).sort();
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+      {/* Database availability banner */}
+      <DbStatusBanner status={dbStatus} />
+
+      {/* ---- Section 01: Connection settings ---------------------------- */}
       <SectionHead
         num="01"
-        title="Runtime configuration"
+        title="Connection settings"
         right={
-          <span style={{ fontFamily: FONT.mono, fontSize: 11, color: CC.frostDim }}>
-            llama.cpp · v0.4.2
-          </span>
+          dbStatus.ready ? (
+            <span style={{ fontFamily: FONT.mono, fontSize: 11, color: CC.green }}>database connected</span>
+          ) : dbStatus.loading ? (
+            <span style={{ fontFamily: FONT.mono, fontSize: 11, color: CC.frostDim }}>connecting...</span>
+          ) : null
         }
       />
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 18 }}>
-        <Panel title="active parameters">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 18 }}>
+        <Panel title="endpoints &amp; retention">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
             {fields.map((f) => (
-              <div
-                key={f.k}
+              <FieldRow key={f.key} field={f} value={draft[f.key] ?? ''} onChange={(v) => setDraft({ ...draft, [f.key]: v })} />
+            ))}
+
+            {/* Save / Revert actions */}
+            <div
+              style={{
+                marginTop: 8,
+                paddingTop: 18,
+                borderTop: `1px solid ${CC.rule}`,
+                display: 'flex',
+                gap: 12,
+              }}
+            >
+              <button
+                onClick={handleSave}
+                disabled={saving || !dbStatus.ready}
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 14,
+                  background: saving ? CC.frostDim : CC.cyan,
+                  color: CC.ink,
+                  border: 'none',
+                  borderRadius: 'var(--radius-sm)',
+                  padding: '9px 18px',
+                  fontFamily: FONT.ui,
+                  fontSize: 14,
+                  fontWeight: 600,
+                  cursor: saving || !dbStatus.ready ? 'not-allowed' : 'pointer',
+                  opacity: (saving || !dbStatus.ready) ? 0.55 : 1,
                 }}
               >
-                <label style={{ fontFamily: FONT.ui, fontSize: 13.5, color: CC.frostSoft }}>
-                  {f.label}
-                </label>
-                <select
-                  value={cfg[f.k]}
-                  onChange={(e) => setCfg({ ...cfg, [f.k]: e.target.value })}
-                  style={{ ...selStyle, minWidth: 150 }}
-                >
-                  {f.opts.map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ))}
-          </div>
-          <div
-            style={{
-              marginTop: 20,
-              paddingTop: 18,
-              borderTop: `1px solid ${CC.rule}`,
-              display: 'flex',
-              gap: 12,
-            }}
-          >
-            <button
-              style={{
-                background: CC.cyan,
-                color: CC.ink,
-                border: 'none',
-                borderRadius: 'var(--radius-sm)',
-                padding: '9px 18px',
-                fontFamily: FONT.ui,
-                fontSize: 14,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              Apply &amp; reload
-            </button>
-            <button
-              style={{
-                background: 'transparent',
-                color: CC.frostSoft,
-                border: `1px solid ${CC.rule}`,
-                borderRadius: 'var(--radius-sm)',
-                padding: '9px 18px',
-                fontFamily: FONT.ui,
-                fontSize: 14,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              Revert
-            </button>
+                {saving ? 'Saving...' : 'Apply changes'}
+              </button>
+              <button
+                onClick={handleRevert}
+                disabled={saving}
+                style={{
+                  background: 'transparent',
+                  color: CC.frostSoft,
+                  border: `1px solid ${CC.rule}`,
+                  borderRadius: 'var(--radius-sm)',
+                  padding: '9px 18px',
+                  fontFamily: FONT.ui,
+                  fontSize: 14,
+                  fontWeight: 600,
+                  cursor: saving ? 'not-allowed' : 'pointer',
+                  opacity: saving ? 0.55 : 1,
+                }}
+              >
+                Revert
+              </button>
+            </div>
           </div>
         </Panel>
-        <Panel title="config snapshot">
-          <div
-            style={{
-              background: CC.ink,
-              border: `1px solid ${CC.ruleSoft}`,
-              borderLeft: `2px solid ${CC.cyan}`,
-              padding: '14px 16px',
-              fontFamily: FONT.mono,
-              fontSize: 12.5,
-              lineHeight: 1.85,
-              color: CC.frostSoft,
-            }}
-          >
-            <div style={{ color: CC.frostDim }}># substrate.observe.toml</div>
-            {(Object.entries(cfg) as [CfgKey, string][]).map(([k, v]) => (
-              <div key={k}>
-                <span style={{ color: CC.cyanBright }}>{k}</span> ={' '}
-                <span style={{ color: CC.amber }}>"{v}"</span>
-              </div>
-            ))}
-          </div>
-          <div
-            style={{
-              marginTop: 16,
-              fontFamily: FONT.mono,
-              fontSize: 11.5,
-              color: CC.frostDim,
-              lineHeight: 1.6,
-            }}
-          >
-            Changes are versioned and projected to every connected runtime on apply. Drift between
-            authored and live config is flagged in the change log.
-          </div>
+
+        {/* ---- Config snapshot panel ----------------------------------- */}
+        <Panel title="current config">
+          <ConfigSnapshot keys={configKeys} config={config} />
         </Panel>
       </div>
+    </div>
+  );
+}
 
-      <SectionHead num="02" title="Change history" />
-      <Panel pad={0}>
-        <div>
-          {CHANGES.map((c: Change, i: number) => (
-            <div
-              key={i}
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '12px 1fr auto',
-                gap: 16,
-                padding: '16px 24px',
-                borderBottom: i < CHANGES.length - 1 ? `1px solid ${CC.ruleSoft}` : 'none',
-                alignItems: 'start',
-              }}
-            >
-              <span
-                style={{
-                  width: 9,
-                  height: 9,
-                  background: kindColor[c.kind] || CC.frostFaint,
-                  marginTop: 5,
-                }}
-              ></span>
-              <div>
-                <div style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frost }}>
-                  <span style={{ color: CC.frostSoft }}>{c.field}</span>
-                  {c.model && <span style={{ color: CC.frostDim }}> · {c.model}</span>}
-                </div>
-                <div
-                  style={{
-                    fontFamily: FONT.mono,
-                    fontSize: 12,
-                    color: CC.frostFaint,
-                    marginTop: 5,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                  }}
-                >
-                  <span style={{ color: CC.rust }}>{c.from}</span>
-                  <span style={{ color: CC.frostDim }}>→</span>
-                  <span style={{ color: CC.green }}>{c.to}</span>
-                </div>
-              </div>
-              <div style={{ textAlign: 'right' }}>
-                <div style={{ fontFamily: FONT.mono, fontSize: 12, color: CC.frostSoft }}>
-                  {c.who}
-                </div>
-                <div
-                  style={{ fontFamily: FONT.mono, fontSize: 11, color: CC.frostDim, marginTop: 4 }}
-                >
-                  {ago(c.t)}
-                </div>
-              </div>
-            </div>
+// ---- Sub-components --------------------------------------------------------
+
+function FieldRow({ field, value, onChange }: { field: FieldDef; value: string; onChange: (v: string) => void }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+      <label style={{ fontFamily: FONT.ui, fontSize: 13.5, color: CC.frostSoft }}>{field.label}</label>
+      {field.type === 'select' && field.options ? (
+        <select
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          style={selStyle}
+        >
+          {field.options.map((o) => (
+            <option key={o} value={o}>
+              {o}
+            </option>
           ))}
-        </div>
-      </Panel>
+        </select>
+      ) : (
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={field.placeholder ?? ''}
+          style={inputStyle}
+        />
+      )}
+      {field.helpText && (
+        <span style={{ fontFamily: FONT.mono, fontSize: 11, color: CC.frostDim }}>{field.helpText}</span>
+      )}
+    </div>
+  );
+}
+
+function ConfigSnapshot({ keys, config }: { keys: string[]; config: Record<string, string> }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div
+        style={{
+          background: CC.ink,
+          border: `1px solid ${CC.ruleSoft}`,
+          borderLeft: `2px solid ${CC.cyan}`,
+          padding: '14px 16px',
+          fontFamily: FONT.mono,
+          fontSize: 12.5,
+          lineHeight: 1.85,
+          color: CC.frostSoft,
+        }}
+      >
+        <div style={{ color: CC.frostDim }}># dashboard config</div>
+        {keys.map((k) => (
+          <div key={k}>
+            <span style={{ color: CC.cyanBright }}>{k}</span> ={' '}
+            <span style={{ color: CC.amber }}>"{config[k] ?? ''}"</span>
+          </div>
+        ))}
+      </div>
+      <div style={{ fontFamily: FONT.mono, fontSize: 11.5, color: CC.frostDim, lineHeight: 1.6 }}>
+        Changes are persisted to PostgreSQL and apply on next metric query cycle.
+      </div>
     </div>
   );
 }

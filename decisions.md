@@ -99,3 +99,37 @@ When delegating work, use these agent identifiers:
 1. **Before making any change:** Read this file and check if the area you're working on has established decisions
 2. **When making a new decision:** Append using the format above with today's date
 3. **When agents work together:** Each agent should read this file at initialization via `/env` command or manual load
+
+---
+
+### [2026-06-03] Placeholder Strategy Decision
+**Agent:** principal-architect (human)
+**Summary:** All PH-* placeholder widgets remain in the codebase with visible mock data badges — nothing is removed. Placeholders are preserved as TODO markers for future implementation when real data sources become available.
+**Rationale:** Mock data placeholders serve as UX preview targets and explicit work items for later phases. Removing them would lose both the visual design reference and the task tracking documentation. Each PH-* item should be clearly marked with a visible "mock data" badge so users know which widgets are not yet connected to real LiteLLM/Prometheus data.
+**Impact:** All screens retain their current mock-data widgets; each gets or keeps a `MockBadge` affordance documenting its PH-* tracking ID in comments and TODO.md.
+
+---
+
+### [2026-06-03] Job History Data Source Decision
+**Agent:** principal-architect (human)
+**Summary:** Build our own `request_logs` table in PostgreSQL as the primary source, but seed it from LiteLLM's spend-logs tables where data model matches.
+**Rationale:** Our own table gives us full control over schema and indexing for dashboard queries, while seeding from LiteLLM spend-logs ensures we have historical data on first connect without requiring users to wait for new requests to accumulate.
+**Impact:** New `request_logs` migration in postgres/init.sql; backend read API at `/api/requests` or similar; seed script that queries LiteLLM's spend-logs during initial setup or manual sync command.
+
+---
+
+### [2026-06-03] Onboarding Scope Decision
+**Agent:** principal-architect (human)
+**Summary:** Onboarding wizard collects basics only: LiteLLM endpoint URL + optional API key. Advanced configuration (label filters, model exclusions, etc.) deferred to Settings screen post-onboarding.
+**Rationale:** First-run friction should be minimal. A dedicated multi-step wizard guides users through connection validation before showing the dashboard. Complex config can be done later in the full Settings screen where there's more room for form fields and explanations.
+**Impact:** New onboarding modal component; wizard steps: 1) Enter LiteLLM URL, 2) Test connection via `/api/health/connections`, 3) Persist to PostgreSQL via `PUT /api/config`, 4) Dismiss → show dashboard with live data.
+
+---
+
+### [2026-06-03] Time Range Refresh Mode Decision
+**Agent:** principal-architect (human)
+**Summary:** TimeRangeSelector defaults to auto-refresh every 5 seconds, with a "Live" toggle that switches to SSE/websocket-based near-real-time streaming.
+**Rationale:** Auto-refresh at 5s is the practical default for most monitoring use cases. The Live mode should push data as close to real-time as possible via Server-Sent Events (SSE) — lighter weight than WebSockets, sufficient for dashboard data feeds.
+**Impact:** TimeRangeSelector component gets a "Live" toggle; backend needs an SSE endpoint (e.g., `/api/stream/events`) that pushes metric updates; frontend switches from polling to EventSource when Live is enabled.
+
+

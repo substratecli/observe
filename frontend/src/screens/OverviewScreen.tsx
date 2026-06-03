@@ -198,15 +198,11 @@ export default function OverviewScreen() {
       value: (d) => fmtInt(d.requests),
     },
     {
-      kind: 'mock',
+      kind: 'real',
       label: 'throughput',
       unit: 't/s',
-      value: s.tps.toFixed(1),
-      delta: s.deltas.tps,
-      goodUp: true,
-      spark: sparkOf(series, 'tps'),
-      sparkColor: CC.green,
-      reason: 'generation t/s is not a LiteLLM metric',
+      value: (d) => d.tps.toFixed(0),
+      sub: (d) => `${fmtNum(d.tokensOut)} output tokens in window`,
     },
     {
       kind: 'real',
@@ -316,24 +312,38 @@ export default function OverviewScreen() {
             {(d) => <StackedTokens data={d} range={range} height={250} fmtX={fmtX} />}
           </DataState>
         </Panel>
-        <Panel title="generation speed" right={<MockBadge title="generation t/s is not a LiteLLM metric" />}>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
-            <span style={{ fontFamily: FONT.mono, fontSize: 34, fontWeight: 600, color: CC.frost }}>
-              {s.tps.toFixed(1)}
-            </span>
-            <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s avg</span>
-          </div>
-          <TimeChart
-            data={series as unknown as TimePoint[]}
-            valueKey="tps"
-            range={range}
-            height={196}
-            color={CC.green}
-            label="t/s"
-            unit=" t/s"
-            fmt={(v) => v.toFixed(0)}
-            fmtX={fmtX}
-          />
+        <Panel title="generation speed">
+          {sum.status === 'loading' && !sum.data ? (
+            <div style={{ padding: 20, color: CC.frostDim, fontFamily: FONT.mono, fontSize: 13 }}>Loading data…</div>
+          ) : sum.status === 'error' || !sum.data ? (
+            <div style={{ padding: 20, color: CC.frostSoft, fontFamily: FONT.mono, fontSize: 13 }}>Unavailable — no metric data for this window.</div>
+          ) : (
+            <>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
+                <span style={{ fontFamily: FONT.mono, fontSize: 34, fontWeight: 600, color: CC.frost }}>
+                  {sum.data.tps.toFixed(0)}
+                </span>
+                <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s avg</span>
+              </div>
+
+              {/* Derive a single-point time series from the summary: the TPS value at window-end. */}
+              {(() => {
+                const points: TimePoint[] = [{ t: Date.now(), tps: sum.data.tps }];
+                return (
+                  <TimeChart
+                    data={points}
+                    valueKey="tps"
+                    range={range}
+                    height={196}
+                    color={CC.green}
+                    label="t/s"
+                    unit=" t/s"
+                    fmt={(v) => v.toFixed(0)}
+                  />
+                );
+              })()}
+            </>
+          )}
         </Panel>
       </div>
 

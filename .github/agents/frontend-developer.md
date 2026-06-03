@@ -24,7 +24,7 @@ Substrate Observe has this frontend architecture:
 ### Frontend Structure (`frontend/`)
 ```
 frontend/
-├── package.json            # React 18, Vite, Recharts, Vitest, Testing Library
+├── package.json            # React 18, Vite, vsix, Vitest, Testing Library
 ├── vite.config.ts          # Dev proxy /api/* → Go backend; build output
 ├── index.html              # HTML entry point
 └── src/
@@ -36,7 +36,7 @@ frontend/
     ├── components/
     │   ├── NavSidebar.tsx            # Left nav with .obs-nav styling, Substrate wordmark (.wm)
     │   ├── TimeRangeSelector.tsx     # Real-time | 24h | 7d | 30d | custom date picker
-    │   └── charts/                   # Recharts wrappers (shared across screens)
+    │   └── charts/                   # vsix wrappers (shared across screens)
     │       ├── LineChart.tsx         # Request rate, token trends — cyan line on dark bg
     │       ├── StackedArea.tsx       # Input/output tokens stacked with two colors
     │       └── MetricCard.tsx        # Large number card with unit + trend arrow indicator

@@ -71,6 +71,7 @@ export interface Summary {
   tokensOut: number;
   tokensTotal: number;
   requests: number;
+  tps: number; // output-tokens-per-second over the window
   errRate: number; // fraction 0..1
   ttft: number; // mean seconds
   spend: number; // USD
@@ -144,6 +145,33 @@ export const api = {
   ): Promise<HistogramBucket[]> {
     const win = rangeToWindow(range, opts?.nowMs);
     return getJSON(`/histogram?${histogramQuery(metric, win, labels)}`, opts?.signal);
+  },
+
+  // ---- Config persistence ---------------------------------------------------
+
+  /** Load all dashboard config key/value pairs from PostgreSQL. */
+  async getConfig(signal?: AbortSignal): Promise<Record<string, string>> {
+    const body = await getJSON<{ [key: string]: string }>(`/config`, signal);
+    return body;
+  },
+
+  /** Upsert one or more config keys into PostgreSQL. Returns full updated config. */
+  async setConfig(pairs: Record<string, string>, signal?: AbortSignal): Promise<Record<string, string>> {
+    const res = await fetch(`${BASE}/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(pairs),
+      signal,
+    });
+    if (!res.ok) {
+      let msg = `failed to save config (${res.status})`;
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body?.error) msg = body.error;
+      } catch { /* non-JSON error body */ }
+      throw new ApiError(msg, res.status);
+    }
+    return (await res.json()) as Record<string, string>;
   },
 
   /** 7×24 request-volume grid (day-of-week × hour, UTC). */
