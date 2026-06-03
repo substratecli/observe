@@ -24,8 +24,8 @@ interface LiveSample {
   requests: number;
 }
 
-const WINDOW_SEC = 30; // trailing window each poll measures (> scrape interval)
-const POLL_MS = 5000; // poll cadence while the stream is live
+const WINDOW_SEC = 10; // trailing window each poll measures (> scrape interval)
+const POLL_MS = 2000; // poll cadence while the stream live (ms)
 const MAX_SAMPLES = 60; // rolling buffer length for sparklines
 
 export default function LiveScreen() {
