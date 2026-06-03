@@ -139,6 +139,8 @@ export default function OverviewScreen() {
       api.metrics('input_tokens', range, undefined, { agg: 'sum', signal }),
       api.metrics('output_tokens', range, undefined, { agg: 'sum', signal }),
     ]);
+    // Guard against empty/undefined result arrays (no data from Prometheus).
+    if (!inp.data.result?.[0] || !out.data.result?.[0]) return [];
     const byT = new Map<number, { t: number; tokensIn: number; tokensOut: number }>();
     for (const [t, v] of matrixToPoints(inp.data.result[0])) {
       byT.set(t, { t, tokensIn: v, tokensOut: 0 });

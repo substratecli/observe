@@ -46,7 +46,7 @@ export default function LiveScreen() {
         setRealErr(false);
         setSamples((b) => [
           ...b.slice(-(MAX_SAMPLES - 1)),
-          { tps: s.tokensOut / WINDOW_SEC, ttft: s.ttft * 1000, requests: s.requests },
+          { tps: s.tps, ttft: s.ttft * 1000, requests: s.requests },
         ]);
       } catch (e) {
         if (!cancelled && (e as Error).name !== 'AbortError') setRealErr(true);

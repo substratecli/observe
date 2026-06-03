@@ -27,6 +27,8 @@ This guide walks you through connecting **your local model** to Substrate Observ
 
 ## Step 1 — Start your local model server
 
+> **Using OpenAI, Anthropic, Bedrock instead?** Skip this step entirely — go straight to Step 2 with LiteLLM configured for hosted providers (the `model_list` syntax is the same, just point `api_base` at the cloud provider's endpoint).
+
 ### Option A: LM Studio (GUI)
 1. Download [lmstudio.ai](https://lmstudio.ai/)
 2. Load a model (any GGUF you like)
@@ -40,16 +42,13 @@ ollama serve                     # starts on http://localhost:11434 in backgroun
 ollama pull mistral              # download a model
 ```
 
-### Option C: vLLM or any OpenAI-compatible server
-Start it yourself and note the `http://host:port` base URL.
-
 **Verification:**
 ```powershell
-# LM Studio — should return a chat completions response (may error on empty body, that's fine)
-curl http://localhost:1234/v1/models
+# LM Studio — should return model list JSON
+curl.exe http://localhost:1234/v1/models | ConvertFrom-Json | Select -Expand models -First 1 | Select id
 
-# Ollama
-curl http://localhost:11434/api/tags
+# Ollama — lists downloaded models
+curl.exe http://localhost:11434/api/tags | ConvertFrom-Json | Select -Expand models -First 1 | Select name
 ```
 
 ---
@@ -79,8 +78,8 @@ litellm_settings:
 
 | Server | Value for `api_base` | Note |
 |--------|----------------------|------|
-| LM Studio (on this PC) | `http://localhost:1234/v1` | Direct loopback |
-| Ollama (on this PC) | `http://localhost:11434/v1` | LiteLLM maps to v1-compat |
+| LM Studio (on this PC) | `http://localhost:1234/v1` | Direct loopback, includes `/v1` per OpenAI compat spec |
+| Ollama (on this PC) | `http://localhost:11434` | No `/v1` suffix — LiteLLM handles the path mapping |
 | LM Studio in Docker | `http://host.docker.internal:1234/v1` | Use host.network from container |
 
 ### Start LiteLLM
@@ -160,19 +159,15 @@ Start-Process http://localhost:8080
 
 Right now Prometheus is scraping but has no data yet. Send one test request:
 
-### PowerShell way
+### PowerShell way (simplest)
 ```powershell
 curl.exe -X POST http://localhost:4000/v1/chat/completions `
   -H "Content-Type: application/json" `
-  -d '{
-    "model": "my-local-model",
-    "messages": [{"role":"user","content":"Say hello in two words."}],
-    "max_tokens": 20
-  }' | ConvertFrom-Json | Select -Expand choices -First 1 | Select -Expand message | Select -Expand content
+  -d '{"model":"my-local-model","messages":[{"role":"user","content":"Say hello in two words."}],"max_tokens":20}'
 ```
 
-### Or use the dashboard's own API (if you have a working config)
-Hit your model server directly with any OpenAI-compatible client. The key is that the request goes through LiteLLM (`:4000`), not just to your model.
+### Or just chat with your model normally
+Use any OpenAI-compatible client (Cursor, Claude Code, a simple Python script) and point it at `http://localhost:4000/v1`. The key is that the request goes **through LiteLLM** (`:4000`), not directly to your model server.
 
 ---
 
@@ -183,7 +178,7 @@ Open `http://localhost:9090/targets` — you should see `litellm` job with **UP*
 
 Click **Status → Targets**, then click the litellm row to see scrape details (should show "last success" within seconds).
 
-### In Grafana-style query
+### In Prometheus graph explorer
 Open `http://localhost:9090` → **Graph** tab → type any of these in the PromQL expression box:
 ```
 litellm_proxy_total_requests_metric          # total request count
@@ -226,6 +221,15 @@ Request activity by day-of-week and hour.
 
 ### Live screen — real polled metrics
 Throughput, TTFT, requests every 5 seconds (while stream toggle is on).
+
+---
+
+## Recent fixes
+
+| Fix | What changed | Why it mattered |
+|-----|-------------|-----------------|
+| **Live TPS now uses backend value** | `s.tps` instead of `s.tokensOut / WINDOW_SEC` in LiveScreen polling | TTFT arrived before output tokens completed — derived TPS was always 0 until responses finished |
+| **Overview crash guard added** | Null check on `.data.result?.[0]` before accessing metrics results | Empty Prometheus queries returned undefined, causing uncaught exceptions that crashed the entire screen |
 
 ---
 
