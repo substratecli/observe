@@ -179,6 +179,18 @@ export default function OverviewScreen() {
   // Bridge the mock data's RangeKey-typed formatter to the chart's wider FmtTime.
   const fmtX: FmtTime = (t, r) => OBS.fmtTime(t, r as RangeKey);
 
+  // Derive a TPS time-series from the output-token data: each point in the
+  // tokens series represents the rate() over one step bucket (tokens/sec).
+  // This replaces the stub single-point chart that rendered a NaN SVG path.
+  const tpsSeries = useMemo((): TimePoint[] => {
+    if (!tokens.data || tokens.data.length < 2) return [];
+    return tokens.data.map((p) => ({
+      t: p.t,
+      // rate() already returns tokens/second — no division needed.
+      tps: Math.max(0, p.tokensOut),
+    }));
+  }, [tokens.data]);
+
   // Render a REAL KPI value honouring the loading / error / empty contract — a
   // real card NEVER shows mock numbers; it shows a placeholder glyph instead.
   const real = (render: (s: ApiSummary) => ReactNode): ReactNode => {
@@ -315,37 +327,38 @@ export default function OverviewScreen() {
           </DataState>
         </Panel>
         <Panel title="generation speed">
-          {sum.status === 'loading' && !sum.data ? (
-            <div style={{ padding: 20, color: CC.frostDim, fontFamily: FONT.mono, fontSize: 13 }}>Loading data…</div>
-          ) : sum.status === 'error' || !sum.data ? (
-            <div style={{ padding: 20, color: CC.frostSoft, fontFamily: FONT.mono, fontSize: 13 }}>Unavailable — no metric data for this window.</div>
-          ) : (
-            <>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
-                <span style={{ fontFamily: FONT.mono, fontSize: 34, fontWeight: 600, color: CC.frost }}>
-                  {sum.data.tps.toFixed(0)}
-                </span>
-                <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s avg</span>
-              </div>
-
-              {/* Derive a single-point time series from the summary: the TPS value at window-end. */}
-              {(() => {
-                const points: TimePoint[] = [{ t: Date.now(), tps: sum.data.tps }];
-                return (
-                  <TimeChart
-                    data={points}
-                    valueKey="tps"
-                    range={range}
-                    height={196}
-                    color={CC.green}
-                    label="t/s"
-                    unit=" t/s"
-                    fmt={(v) => v.toFixed(0)}
-                  />
-                );
-              })()}
-            </>
+          {sum.data && (
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
+              <span style={{ fontFamily: FONT.mono, fontSize: 34, fontWeight: 600, color: CC.frost }}>
+                {sum.data.tps.toFixed(0)}
+              </span>
+              <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s avg</span>
+            </div>
           )}
+          {/* Use the real output-token rate series (same data as the stacked chart). Falls
+              back to "no data" placeholder via TimeChart's count < 2 guard. */}
+          <DataState
+            status={tokens.status}
+            data={tpsSeries}
+            error={tokens.error}
+            onRetry={tokens.reload}
+            isEmpty={(d) => d.length < 2}
+            minHeight={196}
+          >
+            {(d) => (
+              <TimeChart
+                data={d}
+                valueKey="tps"
+                range={range}
+                height={196}
+                color={CC.green}
+                label="output t/s"
+                unit=" t/s"
+                fmt={(v) => v.toFixed(1)}
+                fmtX={fmtX}
+              />
+            )}
+          </DataState>
         </Panel>
       </div>
 

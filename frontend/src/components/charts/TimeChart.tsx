@@ -56,6 +56,26 @@ export default function TimeChart({
   const count = data.length;
   const [hi, onMove, onLeave] = useHoverIndex(plotW, padL, count);
 
+  // Guard: need at least 2 points to draw a meaningful chart.
+  if (count < 2) {
+    return (
+      <div
+        ref={ref}
+        style={{
+          height,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontFamily: 'var(--font-mono)',
+          fontSize: 12,
+          color: CC.frostDim,
+        }}
+      >
+        no data
+      </div>
+    );
+  }
+
   const vals = data.map((d) => d[valueKey]);
   const maxV = niceMax(Math.max(...vals, 0.0001) * 1.08);
   const x = (i: number): number => padL + (i / (count - 1)) * plotW;
