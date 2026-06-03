@@ -10,14 +10,17 @@ LiteLLM Proxy → /metrics → Prometheus → Go backend (thin proxy) → React 
 - **Backend:** Go single binary (`net/http` + `pgx/v5`), serves the SPA and proxies Prometheus.
 - **Frontend:** React 18 + Vite + TypeScript + visx charts (dark "Substrate" design system).
 - **Storage:** Prometheus (metrics) + PostgreSQL (dashboard config & saved queries).
-- **Deploy:** Docker Compose — `prometheus`, `postgres`, `substrate-observe`.
+- **Deploy:** Docker Compose — `litellm`, `prometheus`, `postgres`, `substrate-observe`.
 
 ---
 
 ## Quick start (Docker Compose)
 
+LiteLLM now runs **inside** this stack (single point of model/provider config).
+First create your `.env` from the template and add your model provider key:
+
 ```bash
-# From the repo root:
+cp .env.example .env      # then edit .env (e.g. AZURE_AI_API_KEY=...)
 docker compose up --build
 ```
 
@@ -34,33 +37,31 @@ Services:
 | Service | Port | Purpose |
 |---------|------|---------|
 | `substrate-observe` | 8080 | Go backend + React SPA |
+| `litellm` | 4000 | LiteLLM proxy (OpenAI-compatible API + `/metrics`) |
 | `prometheus` | 9090 | Scrapes LiteLLM `/metrics` |
 | `postgres` | 5432 | Dashboard config (`observe` DB, user `substrate`) |
 
 ---
 
-## Connect your LiteLLM proxy
+## Configure models (LiteLLM)
 
-1. **Enable the Prometheus callback** in your LiteLLM `config.yaml`:
-   ```yaml
-   litellm_settings:
-     success_callback: ["prometheus"]
-     failure_callback: ["prometheus"]
-   ```
-   LiteLLM then exposes metrics at `http://<litellm-host>:4000/metrics`.
+LiteLLM is configured via [`litellm/config.yaml`](litellm/config.yaml) — the single
+point of model/provider config. The shipped config defines an **Azure AI Foundry**
+model (`cto-foundry` → `azure_ai/Kimi-K2.6`) with the Prometheus callback enabled.
+Secrets come from `.env` (git-ignored; see [`.env.example`](.env.example)).
 
-2. **Point Prometheus at it** in `prometheus/prometheus.yml`. The default target
-   `host.docker.internal:4000` reaches a LiteLLM proxy running on the Docker host. If LiteLLM
-   is its own Compose service, use `<service-name>:<port>` instead.
+- Add/change models: edit `model_list` in `litellm/config.yaml` (see
+  [`litellm/README.md`](litellm/README.md)).
+- Route **GitHub Copilot CLI** through it (BYOK → LiteLLM → Azure Foundry) so the
+  dashboard observes CLI usage: see [`docs/copilot-cli-byok.md`](docs/copilot-cli-byok.md).
 
-3. Restart the stack: `docker compose up --build`.
-
-Until a LiteLLM instance is connected, metric endpoints return empty/zero data gracefully and
+Until traffic flows through LiteLLM, metric endpoints return empty/zero data gracefully and
 the dashboard renders mock telemetry for the prototype screens (see **Placeholders** below).
 
-> **Running a local model (LM Studio / Ollama)?** See **[docs/setup.md](docs/setup.md)** for the
-> full LM Studio → LiteLLM → Prometheus → Observe walkthrough, including the onboarding/connection
-> health flow and which widgets render real vs. mock data.
+> **Running a local model (LM Studio / Ollama) instead?** Add it to `litellm/config.yaml`
+> (`openai/` provider pointing at `host.docker.internal:<port>`). See
+> **[docs/setup.md](docs/setup.md)** and **[docs/local-setup.md](docs/local-setup.md)** for the
+> full walkthrough, including the onboarding/connection health flow.
 
 ---
 
@@ -68,7 +69,10 @@ the dashboard renders mock telemetry for the prototype screens (see **Placeholde
 
 | Variable | Service | Default | Purpose |
 |----------|---------|---------|---------|
+| `AZURE_AI_API_KEY` | litellm | _(from `.env`)_ | Azure AI Foundry API key |
+| `LITELLM_MASTER_KEY` | litellm / substrate-observe | _(empty = keyless)_ | Optional proxy auth + spend-logs poller key |
 | `PROMETHEUS_URL` | substrate-observe | `http://prometheus:9090` | Prometheus query API base |
+| `LITELLM_URL` | substrate-observe | `http://litellm:4000` | LiteLLM base for the spend-logs poller (Job History) |
 | `DATABASE_URL` | substrate-observe | `postgresql://substrate:substrate@postgres:5432/observe?sslmode=disable` | Config persistence (optional — degrades gracefully if unreachable) |
 
 The backend is **resilient to missing dependencies**: if Postgres is unreachable it logs a

@@ -11,6 +11,13 @@ This guide walks you through connecting **your local model** to Substrate Observ
 
 **TL;DR:** Your model serves an OpenAI-compatible API → LiteLLM proxies it and emits `litellm_*` metrics to Prometheus → Observe queries Prometheus for charts/KPIs.
 
+> **⚡ LiteLLM now ships in-repo** as a Docker Compose service configured by
+> [`../litellm/config.yaml`](../litellm/config.yaml) (Prometheus scrapes it at `litellm:4000`).
+> The default config already wires an Azure AI Foundry model; to add a **local** model just append
+> an `openai/` entry pointing at `host.docker.internal:<port>`. The host-installed LiteLLM steps
+> below remain valid as an alternative. To route **GitHub Copilot CLI** through the proxy, see
+> [`copilot-cli-byok.md`](copilot-cli-byok.md).
+
 ---
 
 ## Prerequisites on Windows
@@ -114,17 +121,17 @@ scrape_configs:
   - job_name: litellm
     metrics_path: /metrics
     static_configs:
-      # host.docker.internal is a special DNS name Docker injects into containers
-      # that resolves to your Windows host machine.
-      - targets: ["host.docker.internal:4000"]   # ← LiteLLM running on Windows
+      # Default: the in-repo `litellm` Compose service on the shared network.
+      - targets: ["litellm:4000"]
+      # Host-installed LiteLLM instead? Use ["host.docker.internal:4000"].
 ```
 
 **If the target needs changing:**
 
 | Where LiteLLM runs | Value for `targets` in prometheus.yml |
 |--------------------|---------------------------------------|
-| On this Windows machine (this guide) | `host.docker.internal:4000` ✅ default |
-| In its own Docker container | `<container-name>:4000` |
+| As the in-repo Compose service `litellm` (default) | `litellm:4000` ✅ default |
+| On this Windows machine (host install) | `host.docker.internal:4000` |
 | On a remote machine | `<ip-or-hostname>:4000` |
 
 ---
@@ -136,10 +143,11 @@ cd C:\Git\substratecli\observe
 docker compose up --build
 ```
 
-This starts three containers:
+This starts four containers:
 
 | Container | Port (host) | Purpose |
 |-----------|-------------|---------|
+| `litellm` | 4000 | LiteLLM proxy (OpenAI-compatible API + `/metrics`) |
 | `postgres` | 5432 | Dashboard config & saved queries |
 | `prometheus` | 9090 | Scrapes LiteLLM metrics |
 | `substrate-observe` | 8080 | Go backend + React SPA dashboard |

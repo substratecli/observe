@@ -5,6 +5,12 @@ touch, exactly where it lives, and the exact values to put in it** to make Subst
 real data from a local model running in **LM Studio** (or any OpenAI‑compatible server) via a
 **LiteLLM** proxy.
 
+> **⚡ LiteLLM now ships in-repo.** As of the in-repo refactor, LiteLLM runs as a Docker Compose
+> service configured by [`../litellm/config.yaml`](../litellm/config.yaml), and Prometheus scrapes
+> it at `litellm:4000` by default. The host-installed LiteLLM flow below is now the **alternative**
+> path; for the default in-repo flow (and routing GitHub Copilot CLI through it) see
+> [`../litellm/README.md`](../litellm/README.md) and [`copilot-cli-byok.md`](copilot-cli-byok.md).
+
 ```
 LM Studio (:1234)  →  LiteLLM proxy (:4000/metrics)  →  Prometheus (:9090)  →  substrate-observe (:8080)
    local model          adds litellm_* metrics             scrapes /metrics        queries Prometheus, serves the SPA
@@ -21,7 +27,7 @@ LM Studio (:1234)  →  LiteLLM proxy (:4000/metrics)  →  Prometheus (:9090)  
 | # | Where | File | Lives in this repo? | What it controls |
 |---|-------|------|---------------------|------------------|
 | 1 | LM Studio | (GUI — Developer/Local Server tab) | ❌ external app | Serves your local model on `:1234` |
-| 2 | LiteLLM | `config.yaml` (you create it, anywhere on the host) | ❌ you create it | Routes requests to LM Studio + emits `litellm_*` metrics on `:4000/metrics` |
+| 2 | LiteLLM | `litellm/config.yaml` (in-repo, default) **or** `config.yaml` on the host (alternative) | ✅ yes (in-repo) | Routes requests to your model + emits `litellm_*` metrics on `:4000/metrics` |
 | 3 | Prometheus | `prometheus/prometheus.yml` | ✅ yes | Tells Prometheus to scrape LiteLLM's `/metrics` |
 | 4 | substrate-observe | `docker-compose.yml` (env vars) | ✅ yes | `PROMETHEUS_URL`, `DATABASE_URL` for the Go backend |
 
@@ -110,21 +116,21 @@ a LiteLLM proxy running on the Docker host:
 
 ```yaml
 global:
-  scrape_interval: 15s
+  scrape_interval: 5s
 
 scrape_configs:
   - job_name: 'litellm'
     metrics_path: /metrics
     static_configs:
-      - targets: ['host.docker.internal:4000']
+      - targets: ['litellm:4000']
 ```
 
 **Set the `targets` value to match where LiteLLM runs:**
 
 | LiteLLM runs… | `targets` value |
 |---------------|-----------------|
-| on the Docker host (LiteLLM started with `litellm --port 4000`) | `['host.docker.internal:4000']` ← default |
-| as its own Compose service named `litellm` | `['litellm:4000']` |
+| as the in-repo Compose service named `litellm` (default) | `['litellm:4000']` ← default |
+| on the Docker host (LiteLLM started with `litellm --port 4000`) | `['host.docker.internal:4000']` |
 | on another machine | `['<ip-or-hostname>:4000']` |
 
 > On Linux, `host.docker.internal` resolves only because the Prometheus service in
