@@ -131,6 +131,11 @@ export default function OverviewScreen() {
   // Real KPI rollups from the backend (tokens, requests, error rate, ttft, spend).
   const sum = useAsync((signal) => api.summary(range, { signal }), [range]);
 
+  // Decode tokens/sec series + average from the backend. The average and the
+  // chart share one definition, so the "tokens / sec" headline always matches
+  // the line below it (and the throughput KPI, which reads sum.data.tps).
+  const tps = useAsync((signal) => api.tps(range, { signal }), [range]);
+
   // Real token throughput: input + output summed series, aligned by timestamp
   // (both queries share the same step grid; a union keeps points even if one
   // side is momentarily sparse, defaulting the missing value to 0).
@@ -179,17 +184,12 @@ export default function OverviewScreen() {
   // Bridge the mock data's RangeKey-typed formatter to the chart's wider FmtTime.
   const fmtX: FmtTime = (t, r) => OBS.fmtTime(t, r as RangeKey);
 
-  // Derive a TPS time-series from the output-token data: each point in the
-  // tokens series represents the rate() over one step bucket (tokens/sec).
-  // This replaces the stub single-point chart that rendered a NaN SVG path.
+  // Map the backend decode-rate series into chart points. Empty until the
+  // /api/tps call lands; TimeChart's count < 2 guard renders a placeholder.
   const tpsSeries = useMemo((): TimePoint[] => {
-    if (!tokens.data || tokens.data.length < 2) return [];
-    return tokens.data.map((p) => ({
-      t: p.t,
-      // rate() already returns tokens/second — no division needed.
-      tps: Math.max(0, p.tokensOut),
-    }));
-  }, [tokens.data]);
+    if (!tps.data || tps.data.series.length < 2) return [];
+    return tps.data.series.map((p) => ({ t: p.t, tps: Math.max(0, p.tps) }));
+  }, [tps.data]);
 
   // Render a REAL KPI value honouring the loading / error / empty contract — a
   // real card NEVER shows mock numbers; it shows a placeholder glyph instead.
@@ -326,22 +326,22 @@ export default function OverviewScreen() {
             {(d) => <StackedTokens data={d} range={range} height={250} fmtX={fmtX} />}
           </DataState>
         </Panel>
-        <Panel title="generation speed">
-          {sum.data && (
+        <Panel title="tokens / sec">
+          {tps.data && (
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
               <span style={{ fontFamily: FONT.mono, fontSize: 34, fontWeight: 600, color: CC.frost }}>
-                {sum.data.tps.toFixed(0)}
+                {tps.data.avg.toFixed(0)}
               </span>
-              <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s avg</span>
+              <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s decode avg</span>
             </div>
           )}
-          {/* Use the real output-token rate series (same data as the stacked chart). Falls
-              back to "no data" placeholder via TimeChart's count < 2 guard. */}
+          {/* Decode tokens/sec over time (output ÷ generation time). Same source
+              as the headline above, so the number and the line always agree. */}
           <DataState
-            status={tokens.status}
+            status={tps.status}
             data={tpsSeries}
-            error={tokens.error}
-            onRetry={tokens.reload}
+            error={tps.error}
+            onRetry={tps.reload}
             isEmpty={(d) => d.length < 2}
             minHeight={196}
           >
@@ -352,7 +352,7 @@ export default function OverviewScreen() {
                 range={range}
                 height={196}
                 color={CC.green}
-                label="output t/s"
+                label="decode t/s"
                 unit=" t/s"
                 fmt={(v) => v.toFixed(1)}
                 fmtX={fmtX}

@@ -9,7 +9,8 @@
 import type { CSSProperties } from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../app/AppContext';
-import { api } from '../lib/api';
+import { api, type ModelRollup } from '../lib/api';
+import { useAsync } from '../lib/useAsync';
 import { CC, FONT, MODEL_COLORS } from '../lib/tokens';
 import { fmtInt, fmtNum } from '../lib/format';
 import type { TimePoint } from '../components/charts';
@@ -17,6 +18,7 @@ import type { TimePoint } from '../components/charts';
 // ---- proper ES module imports (matches other screens) ---
 import { Eyebrow, Panel, Table, ModelDot } from '../components';
 import { TimeChart, Sparkline, PercentileBar } from '../components/charts';
+import DataState from '../components/states/DataState';
 
 /* ---- mock data (fallback when backend unavailable) --- */
 import { buildSeries, gauss, modelStats, type ModelStat, type RangeKey } from '../lib/mockData';
@@ -221,6 +223,9 @@ function ChartsPanel({ isReal, reqRateSeries, tokRateSeries, mockSeries, range, 
       <Panel title="speed percentiles">
         {isReal ? (
           <>
+            <Eyebrow style={{ fontSize: 9, marginBottom: 12, color: CC.amber }}>
+              p95 / p99 estimated from means (Prometheus exposes averages, not true percentiles)
+            </Eyebrow>
             <div style={{ marginBottom: 18, paddingBottom: 18, borderBottom: `1px solid ${CC.rule}` }}>
               <Eyebrow style={{ color: CC.frostFaint, fontSize: 9.5, marginBottom: 12 }}>tokens / second</Eyebrow>
               {rollup ? (
@@ -252,24 +257,26 @@ function ChartsPanel({ isReal, reqRateSeries, tokRateSeries, mockSeries, range, 
 }
 
 /* ============================================================
-   Compare-all table  real mode (API data).
+   Compare-all table  real mode (per-model rollups).
    ============================================================ */
-function CompareTableReal({ names, selId, setSel }: { names: string[]; selId: string; setSel: (id: string) => void }) {
+function CompareTableReal({ rollups, selId, setSel }: { rollups: ModelRollup[]; selId: string; setSel: (id: string) => void }) {
+  // Sort by request volume desc so the busiest models surface first.
+  const rows = [...rollups].sort((a, b) => b.requests - a.requests);
   return (
     <Table head={[{ label: 'model' }, { label: 'requests', align: 'right' }, { label: 'tokens', align: 'right' },
       { label: 't/s', align: 'right' }, { label: 'ttft', align: 'right' }, { label: 'err %', align: 'right' }, { label: 'cost', align: 'right' }]}
     >
-      {names.slice(0, 20).map((name, idx) => (
-        <tr key={name} className="obs-tr" onClick={() => setSel(name)} style={{ cursor: 'pointer', background: name === selId ? CC.ink1 : 'transparent' }}>
+      {rows.map((r, idx) => (
+        <tr key={r.model} className="obs-tr" onClick={() => setSel(r.model)} style={{ cursor: 'pointer', background: r.model === selId ? CC.ink1 : 'transparent' }}>
           <td style={td}>
-            <ModelDot color={MODEL_COLORS[idx % MODEL_COLORS.length]} name={name} />
+            <ModelDot color={MODEL_COLORS[idx % MODEL_COLORS.length]} name={r.model} />
           </td>
-          <td style={{ ...tdMono, textAlign: 'right' }}>{fmtInt(100 + idx * 50)}</td>
-          <td style={{ ...tdMono, textAlign: 'right' }}>\u2014</td>
-          <td style={{ ...tdMono, textAlign: 'right', color: CC.green }}>{((20 + idx * 3)).toFixed(1)}</td>
-          <td style={{ ...tdMono, textAlign: 'right' }}>{180 + idx * 20}</td>
-          <td style={{ ...tdMono, textAlign: 'right', color: CC.frostSoft }}>0.42</td>
-          <td style={{ ...tdMono, textAlign: 'right' }}>${(idx * 0.5).toFixed(2)}</td>
+          <td style={{ ...tdMono, textAlign: 'right' }}>{fmtInt(r.requests)}</td>
+          <td style={{ ...tdMono, textAlign: 'right' }}>{fmtNum(r.tokensIn + r.tokensOut)}</td>
+          <td style={{ ...tdMono, textAlign: 'right', color: CC.green }}>{r.tps.toFixed(1)}</td>
+          <td style={{ ...tdMono, textAlign: 'right' }}>{Math.round(r.ttft * 1000)}</td>
+          <td style={{ ...tdMono, textAlign: 'right', color: r.errRate * 100 > 1 ? CC.amber : CC.frostSoft }}>{(r.errRate * 100).toFixed(2)}</td>
+          <td style={{ ...tdMono, textAlign: 'right' }}>${r.spend.toFixed(2)}</td>
         </tr>
       ))}
     </Table>
@@ -375,9 +382,34 @@ export default function ModelsScreen() {
   const [reqRatePoints, setReqRatePoints] = useState<TimePoint[]>([]);
   const [tokRatePoints, setTokRatePoints] = useState<TimePoint[]>([]);
   const [seriesLoading, setSeriesLoading] = useState(true);
-  const [rollupData, setRollupData] = useState<{
-    requests: number; tokensIn: number; tokensOut: number; tps: number; ttft: number; errRate: number; spend: number;
-  } | null>(null);
+
+  // ---- per-model rollups (requests, tokens, tps, ttft, err, spend) ---
+  // One grouped query returns stats for ALL models; the detail view picks the
+  // selected model out of this, and the compare table renders every row.
+  const rollups = useAsync((signal) => api.modelsRollup(range, { signal }), [range]);
+
+  // The selected model's rollup, mapped into the shape DetailGrid/PercentileBar
+  // expect (ttft → ms, errRate → %). Null until rollups land or if absent.
+  const selectedRollup = useMemo(() => {
+    if (!isRealMode || !selectedRealModel || !rollups.data) return null;
+    const r = rollups.data.find((x) => x.model === selectedRealModel);
+    if (!r) return null;
+    return {
+      requests: r.requests,
+      tokensIn: r.tokensIn,
+      tokensOut: r.tokensOut,
+      tps: r.tps,
+      ttft: r.ttft * 1000, // seconds → ms
+      errRate: r.errRate * 100, // fraction → %
+      spend: r.spend,
+    };
+  }, [isRealMode, selectedRealModel, rollups.data]);
+
+  // Real-mode percentile bar max: the busiest model's t/s (fallback to mock max).
+  const realMaxTps = useMemo(
+    () => Math.max(1, ...(rollups.data?.map((r) => r.tps) ?? [])),
+    [rollups.data],
+  );
 
   useEffect(() => {
     if (!isRealMode || !activeModelName) return;
@@ -399,7 +431,6 @@ export default function ModelsScreen() {
       if (!reqSeries || !reqSeries.values?.length) {
         setReqRatePoints([]);
         setTokRatePoints([]);
-        setRollupData(null);
         setSeriesLoading(false);
         return;
       }
@@ -429,23 +460,6 @@ export default function ModelsScreen() {
       }
 
       setReqRatePoints(points);
-
-      // Fetch KPI rollup from backend (uses real /api/summary which now includes TPS).
-      api.summary(range).then((s) => {
-        if (cancelled) return;
-        setRollupData({
-          requests: s.requests,
-          tokensIn: s.tokensIn,
-          tokensOut: s.tokensOut,
-          tps: s.tps ?? 0, // real TPS from backend
-          ttft: Math.round(s.ttft * 1000),
-          errRate: (s.errRate ?? 0) * 100,
-          spend: s.spend,
-        });
-      }).catch(() => {
-        if (!cancelled) setRollupData(null);
-      });
-
       setSeriesLoading(false);
     }).catch((err: unknown) => {
       console.warn('Failed to fetch real model data', err);
@@ -482,18 +496,33 @@ export default function ModelsScreen() {
         )}
       />
 
-      <DetailGrid isReal={isRealMode} rollup={rollupData} mockStat={mockSel} loading={seriesLoading} />
+      <DetailGrid isReal={isRealMode} rollup={selectedRollup} mockStat={mockSel} loading={rollups.status === 'loading' && !rollups.data} />
 
       <ChartsPanel
         isReal={isRealMode} reqRateSeries={reqRatePoints} tokRateSeries={tokRatePoints} mockSeries={mockSeries} range={range}
-        rollup={rollupData} mockStat={mockSel} maxTps={maxTps} loading={seriesLoading}
+        rollup={selectedRollup} mockStat={mockSel} maxTps={isRealMode ? realMaxTps : maxTps} loading={seriesLoading}
       />
 
       {/* compare all */}
       <SectionHead num="02" title="Compare all models" />
       <Panel pad={0}>
         {isRealMode ? (
-          <CompareTableReal names={modelNames} selId={selectedRealModel!} setSel={(id) => { setSel(id); setSelectedRealModel(id); }} />
+          <DataState
+            status={rollups.status}
+            data={rollups.data}
+            error={rollups.error}
+            onRetry={rollups.reload}
+            isEmpty={(d) => d.length === 0}
+            minHeight={200}
+          >
+            {(d) => (
+              <CompareTableReal
+                rollups={d}
+                selId={selectedRealModel!}
+                setSel={(id) => { setSel(id); setSelectedRealModel(id); }}
+              />
+            )}
+          </DataState>
         ) : (
           <CompareTableMock stats={stats} selId={selId} setSel={setSel} />
         )}

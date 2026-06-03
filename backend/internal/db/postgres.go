@@ -8,10 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -100,6 +103,21 @@ var migrationStatements = []string{
 		created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_config_changes_created_at ON config_changes (created_at DESC)`,
+	`CREATE TABLE IF NOT EXISTS request_logs (
+		id          TEXT PRIMARY KEY,
+		ts          TIMESTAMPTZ NOT NULL,
+		client      TEXT NOT NULL DEFAULT '',
+		model       TEXT NOT NULL DEFAULT '',
+		call_type   TEXT NOT NULL DEFAULT '',
+		tokens_in   BIGINT NOT NULL DEFAULT 0,
+		tokens_out  BIGINT NOT NULL DEFAULT 0,
+		ttft_ms     DOUBLE PRECISION NOT NULL DEFAULT 0,
+		tools       INTEGER NOT NULL DEFAULT 0,
+		status      TEXT NOT NULL DEFAULT 'ok',
+		spend       DOUBLE PRECISION NOT NULL DEFAULT 0,
+		duration_ms DOUBLE PRECISION NOT NULL DEFAULT 0
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_ts ON request_logs (ts DESC)`,
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
@@ -285,4 +303,157 @@ func (s *Store) InsertConfigChange(ctx context.Context, c ConfigChange) (ConfigC
 		return ConfigChange{}, err
 	}
 	return c, nil
+}
+
+// ---- request_logs helpers -------------------------------------------------
+
+// RequestLog is a single LiteLLM request, sourced from the proxy's /spend/logs
+// endpoint and persisted so the Job History screen can be served from our own
+// database rather than hitting LiteLLM on every page load.
+type RequestLog struct {
+	ID         string
+	Ts         time.Time
+	Client     string
+	Model      string
+	CallType   string
+	TokensIn   int64
+	TokensOut  int64
+	TTFTMs     float64
+	Tools      int
+	Status     string
+	Spend      float64
+	DurationMs float64
+}
+
+// RequestLogFilter narrows ListRequestLogs. Zero-value fields are ignored; a
+// non-positive Limit defaults to 50.
+type RequestLogFilter struct {
+	Limit  int
+	Offset int
+	Status string // ok | error | timeout
+	Model  string
+	Q      string     // case-insensitive search over id/model/client
+	Start  *time.Time // inclusive lower bound on ts
+	End    *time.Time // inclusive upper bound on ts
+}
+
+// UpsertRequestLogs inserts or updates a batch of request logs by id. Idempotent
+// so the poller can re-fetch overlapping windows without creating duplicates.
+func (s *Store) UpsertRequestLogs(ctx context.Context, logs []RequestLog) error {
+	if !s.Enabled() {
+		return ErrUnavailable
+	}
+	if len(logs) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	const stmt = `
+		INSERT INTO request_logs
+			(id, ts, client, model, call_type, tokens_in, tokens_out, ttft_ms, tools, status, spend, duration_ms)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+		ON CONFLICT (id) DO UPDATE SET
+			ts = EXCLUDED.ts, client = EXCLUDED.client, model = EXCLUDED.model,
+			call_type = EXCLUDED.call_type, tokens_in = EXCLUDED.tokens_in,
+			tokens_out = EXCLUDED.tokens_out, ttft_ms = EXCLUDED.ttft_ms,
+			tools = EXCLUDED.tools, status = EXCLUDED.status,
+			spend = EXCLUDED.spend, duration_ms = EXCLUDED.duration_ms`
+	for _, l := range logs {
+		batch.Queue(stmt, l.ID, l.Ts, l.Client, l.Model, l.CallType,
+			l.TokensIn, l.TokensOut, l.TTFTMs, l.Tools, l.Status, l.Spend, l.DurationMs)
+	}
+	br := s.pool.SendBatch(ctx, batch)
+	defer br.Close()
+	for range logs {
+		if _, err := br.Exec(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ListRequestLogs returns a filtered, paginated slice (newest first) plus the
+// total number of rows matching the filter (ignoring limit/offset).
+func (s *Store) ListRequestLogs(ctx context.Context, f RequestLogFilter) ([]RequestLog, int, error) {
+	if !s.Enabled() {
+		return nil, 0, ErrUnavailable
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+
+	conds := make([]string, 0, 5)
+	args := make([]interface{}, 0, 5)
+	add := func(cond string, val interface{}) {
+		args = append(args, val)
+		conds = append(conds, fmt.Sprintf(cond, len(args)))
+	}
+	if f.Status != "" {
+		add("status = $%d", f.Status)
+	}
+	if f.Model != "" {
+		add("model = $%d", f.Model)
+	}
+	if q := strings.TrimSpace(f.Q); q != "" {
+		args = append(args, "%"+strings.ToLower(q)+"%")
+		n := len(args)
+		conds = append(conds, fmt.Sprintf(
+			"(lower(id) LIKE $%d OR lower(model) LIKE $%d OR lower(client) LIKE $%d)", n, n, n))
+	}
+	if f.Start != nil {
+		add("ts >= $%d", *f.Start)
+	}
+	if f.End != nil {
+		add("ts <= $%d", *f.End)
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
+
+	var total int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM request_logs "+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	pagedArgs := append(append([]interface{}{}, args...), limit, f.Offset)
+	query := fmt.Sprintf(`
+		SELECT id, ts, client, model, call_type, tokens_in, tokens_out,
+		       ttft_ms, tools, status, spend, duration_ms
+		FROM request_logs %s
+		ORDER BY ts DESC, id DESC
+		LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2)
+
+	rows, err := s.pool.Query(ctx, query, pagedArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]RequestLog, 0, limit)
+	for rows.Next() {
+		var l RequestLog
+		if err := rows.Scan(&l.ID, &l.Ts, &l.Client, &l.Model, &l.CallType,
+			&l.TokensIn, &l.TokensOut, &l.TTFTMs, &l.Tools, &l.Status, &l.Spend, &l.DurationMs); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, l)
+	}
+	return out, total, rows.Err()
+}
+
+// LatestRequestLogTs returns the timestamp of the newest stored request, or the
+// zero time if the table is empty. The poller uses it to fetch only new rows.
+func (s *Store) LatestRequestLogTs(ctx context.Context) (time.Time, error) {
+	if !s.Enabled() {
+		return time.Time{}, ErrUnavailable
+	}
+	var ts *time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT max(ts) FROM request_logs`).Scan(&ts); err != nil {
+		return time.Time{}, err
+	}
+	if ts == nil {
+		return time.Time{}, nil
+	}
+	return *ts, nil
 }

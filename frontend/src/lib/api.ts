@@ -71,7 +71,7 @@ export interface Summary {
   tokensOut: number;
   tokensTotal: number;
   requests: number;
-  tps: number; // output-tokens-per-second over the window
+  tps: number; // decode tokens/sec (output ÷ (latency − ttft)) over the window
   errRate: number; // fraction 0..1
   ttft: number; // mean seconds
   spend: number; // USD
@@ -81,6 +81,54 @@ export interface HistogramBucket {
   lo: number;
   hi: number | null; // null = +Inf bucket
   count: number;
+}
+
+// ---- Decode-rate time series (GET /tps) -----------------------------------
+
+export interface TpsPoint {
+  t: number; // unix milliseconds
+  tps: number; // decode tokens/sec at this bucket
+}
+
+export interface TpsSeries {
+  avg: number; // windowed decode rate (same definition as Summary.tps)
+  series: TpsPoint[];
+}
+
+// ---- Per-model rollup (GET /models/rollup) --------------------------------
+
+export interface ModelRollup {
+  model: string;
+  requests: number;
+  tokensIn: number;
+  tokensOut: number;
+  tps: number;
+  ttft: number; // seconds
+  errRate: number; // 0..1
+  spend: number;
+}
+
+// ---- Request log rows (GET /requests) -------------------------------------
+
+export interface RequestRow {
+  id: string;
+  ts: number; // unix seconds
+  client: string;
+  model: string;
+  type: string;
+  tokensIn: number;
+  tokensOut: number;
+  tps: number;
+  ttft: number; // ms
+  tools: number;
+  status: 'ok' | 'error' | 'timeout';
+  spend: number;
+  durationMs: number;
+}
+
+export interface RequestPage {
+  requests: RequestRow[];
+  total: number;
 }
 
 // ---- API surface ----------------------------------------------------------
@@ -125,10 +173,58 @@ export const api = {
     return getJSON(`/summary?${summaryQuery(win)}`, opts?.signal);
   },
 
+  /**
+   * Decode tokens/sec time series + windowed average. Both are computed by the
+   * backend with the SAME definition (output ÷ (latency − ttft)) so the Overview
+   * headline number and chart never disagree.
+   */
+  tps(range: RangeKey, opts?: { nowMs?: number; signal?: AbortSignal }): Promise<TpsSeries> {
+    const win = rangeToWindow(range, opts?.nowMs);
+    return getJSON(`/tps?start=${win.start}&end=${win.end}&step=${win.step}`, opts?.signal);
+  },
+
   /** Distinct `model` label values for filter dropdowns. */
   async models(signal?: AbortSignal): Promise<string[]> {
     const { models } = await getJSON<{ models: string[] }>(`/models`, signal);
     return models;
+  },
+
+  /** Per-model rollups (requests, tokens, tps, ttft, error rate, spend) for the window. */
+  async modelsRollup(
+    range: RangeKey,
+    opts?: { nowMs?: number; signal?: AbortSignal },
+  ): Promise<ModelRollup[]> {
+    const win = rangeToWindow(range, opts?.nowMs);
+    const { models } = await getJSON<{ models: ModelRollup[] }>(
+      `/models/rollup?start=${win.start}&end=${win.end}`,
+      opts?.signal,
+    );
+    return models;
+  },
+
+  /** Paginated request log rows (LiteLLM spend-logs backed). */
+  requests(params: {
+    limit?: number;
+    offset?: number;
+    status?: string;
+    model?: string;
+    q?: string;
+    range?: RangeKey;
+    nowMs?: number;
+    signal?: AbortSignal;
+  }): Promise<RequestPage> {
+    const sp = new URLSearchParams();
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.offset !== undefined) sp.set('offset', String(params.offset));
+    if (params.status) sp.set('status', params.status);
+    if (params.model) sp.set('model', params.model);
+    if (params.q) sp.set('q', params.q);
+    if (params.range) {
+      const win = rangeToWindow(params.range, params.nowMs);
+      sp.set('start', String(win.start));
+      sp.set('end', String(win.end));
+    }
+    return getJSON<RequestPage>(`/requests?${sp.toString()}`, params.signal);
   },
 
   /** Dependency health (Prometheus reachability, LiteLLM presence, DB). */

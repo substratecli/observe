@@ -133,3 +133,20 @@ When delegating work, use these agent identifiers:
 **Impact:** TimeRangeSelector component gets a "Live" toggle; backend needs an SSE endpoint (e.g., `/api/stream/events`) that pushes metric updates; frontend switches from polling to EventSource when Live is enabled.
 
 
+
+
+---
+
+### [2026-06-03] Tokens/sec = Decode Rate (matches LM Studio `tg`)
+**Agent:** Copilot CLI (Claude Opus 4.8)
+**Summary:** The dashboard's headline "tokens per second" metric is defined as the **decode rate**: `(output_tokens  requests) / (total_latency_sum  ttft_sum)`, computed identically in `/api/summary`, `/api/tps`, `/api/models/rollup` and the Live screen. The old definition (`output_tokens / total_latency_sum`) under-reported because total latency includes prompt processing + queueing.
+**Rationale:** Users validate the number against their local LM Studio server logs, which report `tg  80100 t/s` = `n_decoded / eval_time` (decode phase only). Subtracting summed TTFT from summed total latency isolates the generation window; subtracting `requests` from the token count attributes the first token (covered by TTFT) correctly. Guards: use decode time only when `> 0.001s`, else fall back to total latency, else 0; results clamped to [0, 5000] t/s to suppress Prometheus extrapolation spikes.
+**Impact:** New `backend/api/tps.go` (`decodeRate` helper + `GET /api/tps` returning `{avg, series}`). `summary.go` and `models_rollup.go` use the same helper. The Overview "generation speed" panel is **relabelled "tokens / sec"**; its headline (avg) and chart (series) both come from `/api/tps` so they can never disagree. The per-bucket chart series is divided in Go (not a single clamp_min PromQL expression) to avoid manufactured spikes. **Known limitation:** when streaming TTFT is absent for some request classes (non-streaming, cached, errored), latency and TTFT observe different populations and the value falls back toward full-latency TPS.
+
+---
+
+### [2026-06-03] Job History via LiteLLM /spend/logs Poller
+**Agent:** Copilot CLI (Claude Opus 4.8)
+**Summary:** Implements the previously-decided `request_logs` source by polling LiteLLM's `/spend/logs` endpoint every 30s and upserting rows (keyed by `request_id`, `ON CONFLICT` idempotent) into PostgreSQL. `GET /api/requests` serves filtered/paginated rows; returns 503 when the store is disabled so the frontend falls back to mock data.
+**Rationale:** Serving Job History from our own table (rather than hitting LiteLLM per page load) gives control over indexing/filtering and survives LiteLLM restarts. Poller is gated on `LITELLM_URL` env var; no-ops when unset or when the store is unavailable, preserving graceful degradation.
+**Impact:** New `backend/internal/litellm` package (client + `StartPoller` + `ToRequestLog` mapper); `request_logs` migration + `UpsertRequestLogs`/`ListRequestLogs`/`LatestRequestLogTs` in `db/postgres.go`; `main.go` starts the poller under a cancellable context. **Known limitations:** (1) spend logs do not expose TTFT, so **per-request** t/s in Job History is duration-based (`tokensOut / duration`), not decode-only  distinct from the Prometheus decode TPS elsewhere; (2) `/spend/logs` is date-bounded and refetched each cycle (safe via upsert)  if LiteLLM paginates/caps results this could miss rows and would need paging.

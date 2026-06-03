@@ -1,10 +1,8 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 )
 
@@ -28,6 +26,11 @@ type summaryResponse struct {
 //     pragmatic way to get a windowed total and is accurate to Prometheus extrapolation.
 //   - errRate = failed / total (0 when there is no traffic).
 //   - TTFT is the mean over the window: increase(sum) / increase(count).
+//   - TPS (decode speed) = output tokens / time spent decoding, where decode
+//     time = total request latency − time-to-first-token. This isolates the
+//     token-generation phase (excluding prompt processing + queueing) so the
+//     figure matches the model server's reported decode rate (e.g. LM Studio's
+//     `tg` n_decoded/eval_time, typically 80–100 t/s).
 func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	start, end := q.Get("start"), q.Get("end")
@@ -70,51 +73,14 @@ func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
 		errRate = failed / requests
 	}
 
-	// Compute active-generation TPS: totalOutputTokens / seconds where tokens were actually being generated.
-	// Break the window into scrape-sized buckets and count only non-zero output-token increases.
-	step := 5 // seconds — matches Prometheus scrape interval for snappy coverage
-	rangeQuery := "sum(increase(" + metricMap["output_tokens"].prom + "[" + strconv.Itoa(step) + "s]))"
-
-	type promRangeResult struct {
-		Status string `json:"status"`
-		Data   struct {
-			ResultType string       `json:"resultType"`
-			Result     []promSeries `json:"result"`
-		} `json:"data"`
-		Error     string `json:"error"`
-		ErrorType string `json:"errorType"`
-	}
-
-	type promSeries struct {
-		Metric map[string]string `json:"metric"`
-		Value  []interface{}     `json:"value"`
-		Values [][]interface{}   `json:"values"`
-	}
-
-	params := fmt.Sprintf("query=%s&start=%s&end=%s&step=%d", url.QueryEscape(rangeQuery), start, end, step)
-	promPath := "/api/v1/query_range?" + params
-	status, body, err := h.prom.get(ctx, promPath, nil)
-	activeSecs := 0.0
-	if err == nil && status == http.StatusOK {
-		var pr promRangeResult
-		if json.Unmarshal(body, &pr) == nil && len(pr.Data.Result) > 0 && len(pr.Data.Result[0].Values) > 0 {
-			for _, v := range pr.Data.Result[0].Values {
-				if len(v) == 2 {
-					if valStr, ok := v[1].(string); ok {
-						val, _ := strconv.ParseFloat(valStr, 64)
-						if val > 0 {
-							activeSecs += float64(step)
-						}
-					}
-				}
-			}
-		}
-	}
-
-	tps := 0.0
-	if activeSecs > 0 {
-		tps = tokensOut / activeSecs
-	}
+	// Decode speed (tokens/sec): output tokens divided by the time the model
+	// actually spent generating them. We approximate decode time as
+	// (total request latency − time-to-first-token): total latency includes
+	// prompt processing + queueing, and TTFT captures everything up to the first
+	// generated token, so the difference isolates the decode phase. This matches
+	// the model server's reported decode rate (LM Studio `tg`, ~80–100 t/s).
+	// Falls back to total latency when TTFT is unavailable, and to 0 with no data.
+	tps := decodeTPS(scalar, win, tokensOut)
 
 	writeJSON(w, http.StatusOK, summaryResponse{
 		TokensIn:    tokensIn,
