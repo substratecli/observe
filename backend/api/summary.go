@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 )
 
@@ -68,12 +70,50 @@ func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
 		errRate = failed / requests
 	}
 
-	// Compute tokens/sec (TPS) as outputTokens / windowSeconds. Returns 0 when
-	// there is no output token data or the window duration is zero.
-	windowSecs := endF - startF
+	// Compute active-generation TPS: totalOutputTokens / seconds where tokens were actually being generated.
+	// Break the window into scrape-sized buckets and count only non-zero output-token increases.
+	step := 5 // seconds — matches Prometheus scrape interval for snappy coverage
+	rangeQuery := "sum(increase(" + metricMap["output_tokens"].prom + "[" + strconv.Itoa(step) + "s]))"
+
+	type promRangeResult struct {
+		Status string `json:"status"`
+		Data   struct {
+			ResultType string       `json:"resultType"`
+			Result     []promSeries `json:"result"`
+		} `json:"data"`
+		Error     string `json:"error"`
+		ErrorType string `json:"errorType"`
+	}
+
+	type promSeries struct {
+		Metric map[string]string `json:"metric"`
+		Value  []interface{}     `json:"value"`
+		Values [][]interface{}   `json:"values"`
+	}
+
+	params := fmt.Sprintf("query=%s&start=%s&end=%s&step=%d", url.QueryEscape(rangeQuery), start, end, step)
+	promPath := "/api/v1/query_range?" + params
+	status, body, err := h.prom.get(ctx, promPath, nil)
+	activeSecs := 0.0
+	if err == nil && status == http.StatusOK {
+		var pr promRangeResult
+		if json.Unmarshal(body, &pr) == nil && len(pr.Data.Result) > 0 && len(pr.Data.Result[0].Values) > 0 {
+			for _, v := range pr.Data.Result[0].Values {
+				if len(v) == 2 {
+					if valStr, ok := v[1].(string); ok {
+						val, _ := strconv.ParseFloat(valStr, 64)
+						if val > 0 {
+							activeSecs += float64(step)
+						}
+					}
+				}
+			}
+		}
+	}
+
 	tps := 0.0
-	if windowSecs > 0 {
-		tps = tokensOut / windowSecs
+	if activeSecs > 0 {
+		tps = tokensOut / activeSecs
 	}
 
 	writeJSON(w, http.StatusOK, summaryResponse{
