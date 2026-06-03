@@ -9,15 +9,15 @@ import (
 
 func TestMetricMapTranslation(t *testing.T) {
 	want := map[string]string{
-		"total_requests":  "litellm_proxy_total_requests_metric",
-		"failed_requests": "litellm_proxy_failed_requests_metric",
-		"total_tokens":    "litellm_total_tokens_metric",
-		"input_tokens":    "litellm_input_tokens_metric",
-		"output_tokens":   "litellm_output_tokens_metric",
+		"total_requests":  "litellm_proxy_total_requests_metric_total",
+		"failed_requests": "litellm_llm_api_failed_requests_metric_total",
+		"total_tokens":    "litellm_total_tokens_metric_total",
+		"input_tokens":    "litellm_input_tokens_metric_total",
+		"output_tokens":   "litellm_output_tokens_metric_total",
 		"total_latency":   "litellm_request_total_latency_metric",
 		"api_latency":     "litellm_llm_api_latency_metric",
 		"ttft":            "litellm_llm_api_time_to_first_token_metric",
-		"spend":           "litellm_spend_metric",
+		"spend":           "litellm_spend_metric_total",
 	}
 	if len(metricMap) != len(want) {
 		t.Fatalf("metricMap has %d entries, want %d", len(metricMap), len(want))
@@ -36,13 +36,13 @@ func TestMetricMapTranslation(t *testing.T) {
 
 func TestBuildQuery(t *testing.T) {
 	counter := metricMap["total_requests"]
-	if got := buildQuery(counter, "", "60", false); got != "rate(litellm_proxy_total_requests_metric[60s])" {
+	if got := buildQuery(counter, "", "60", false); got != "rate(litellm_proxy_total_requests_metric_total[60s])" {
 		t.Errorf("counter rate = %q", got)
 	}
-	if got := buildQuery(counter, "", "60", true); got != "litellm_proxy_total_requests_metric" {
+	if got := buildQuery(counter, "", "60", true); got != "litellm_proxy_total_requests_metric_total" {
 		t.Errorf("counter raw = %q", got)
 	}
-	if got := buildQuery(counter, `model="gpt-4o"`, "30", false); got != `rate(litellm_proxy_total_requests_metric{model="gpt-4o"}[30s])` {
+	if got := buildQuery(counter, `model="gpt-4o"`, "30", false); got != `rate(litellm_proxy_total_requests_metric_total{model="gpt-4o"}[30s])` {
 		t.Errorf("counter labeled = %q", got)
 	}
 	hist := metricMap["ttft"]
@@ -86,7 +86,7 @@ func TestHandleMetricsMockedProm(t *testing.T) {
 	if gotPath != "/api/v1/query_range" {
 		t.Errorf("prometheus path = %q", gotPath)
 	}
-	if want := "rate(litellm_proxy_total_requests_metric[60s])"; gotQuery != want {
+	if want := "rate(litellm_proxy_total_requests_metric_total[60s])"; gotQuery != want {
 		t.Errorf("query = %q, want %q", gotQuery, want)
 	}
 	if gotStep != "60" {

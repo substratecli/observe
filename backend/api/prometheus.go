@@ -32,17 +32,18 @@ type metricDef struct {
 }
 
 // metricMap is the single source of truth for friendly -> LiteLLM metric names.
-// Names verified against BerriAI/litellm integrations/prometheus.py.
+// Names verified against actual Prometheus scrape data from BerriAI/litellm.
+// Note: Go prometheus client auto-appends _total to all Counter metrics, so we must use that suffix.
 var metricMap = map[string]metricDef{
-	"total_requests":  {"litellm_proxy_total_requests_metric", kindCounter},
-	"failed_requests": {"litellm_proxy_failed_requests_metric", kindCounter},
-	"total_tokens":    {"litellm_total_tokens_metric", kindCounter},
-	"input_tokens":    {"litellm_input_tokens_metric", kindCounter},
-	"output_tokens":   {"litellm_output_tokens_metric", kindCounter},
+	"total_requests":  {"litellm_proxy_total_requests_metric_total", kindCounter},
+	"failed_requests": {"litellm_llm_api_failed_requests_metric_total", kindCounter},
+	"total_tokens":    {"litellm_total_tokens_metric_total", kindCounter},
+	"input_tokens":    {"litellm_input_tokens_metric_total", kindCounter},
+	"output_tokens":   {"litellm_output_tokens_metric_total", kindCounter},
 	"total_latency":   {"litellm_request_total_latency_metric", kindHistogram},
 	"api_latency":     {"litellm_llm_api_latency_metric", kindHistogram},
 	"ttft":            {"litellm_llm_api_time_to_first_token_metric", kindHistogram},
-	"spend":           {"litellm_spend_metric", kindCounter},
+	"spend":           {"litellm_spend_metric_total", kindCounter},
 }
 
 // Handler bundles the dependencies for the API layer.
