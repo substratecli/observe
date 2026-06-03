@@ -341,12 +341,16 @@ export default function ModelsScreen() {
         const first = filtered[0];
         setSel(first);
         setSelectedRealModel(first);
+      } else {
+        // No models available — drop into mock mode; clear the loading guard.
+        setSeriesLoading(false);
       }
     }).catch((err: unknown) => {
       if (cancelled) return;
       console.warn('Failed to load models from backend, using mock data', err);
       setModelsError(err);
       setModelsLoading(false);
+      setSeriesLoading(false); // mock mode — no real series fetch will happen
     });
 
     return () => { cancelled = true; };
@@ -370,7 +374,7 @@ export default function ModelsScreen() {
   // ---- real time-series data ---
   const [reqRatePoints, setReqRatePoints] = useState<TimePoint[]>([]);
   const [tokRatePoints, setTokRatePoints] = useState<TimePoint[]>([]);
-  const [seriesLoading, setSeriesLoading] = useState(false);
+  const [seriesLoading, setSeriesLoading] = useState(true);
   const [rollupData, setRollupData] = useState<{
     requests: number; tokensIn: number; tokensOut: number; tps: number; ttft: number; errRate: number; spend: number;
   } | null>(null);
