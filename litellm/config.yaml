@@ -14,21 +14,8 @@ model_list:
   - model_name: local-copilot
     litellm_params:
       model: lm_studio/local-copilot # lm_studio/ + your model ID
-      api_base: http://localhost:1234/v1 # reaches LM Studio on your Windows host
+      api_base: http://host.docker.internal:1234/v1 # reaches LM Studio on your Windows host
       api_key: "lm-studio" # LM Studio ignores this; LiteLLM needs a value
-
-  - model_name: kimi-k2.6
-    litellm_params:
-      # azure_ai/ is the idiomatic provider for Azure AI Foundry "Models"
-      # deployments. The value after the slash is the Foundry DEPLOYMENT name.
-      model: azure_ai/Kimi-K2.6
-      # Base host only. LiteLLM appends /models/chat/completions + api-version.
-      # The full Target URI in the Foundry portal is:
-      #   https://ctofoundry.services.ai.azure.com/models/chat/completions?api-version=...
-      api_base: https://ctofoundry.services.ai.azure.com
-      api_key: os.environ/AZURE_AI_API_KEY
-      # Uncomment to pin a specific API version if your deployment requires it:
-      # api_version: "2024-05-01-preview"
 
 litellm_settings:
   # Emit litellm_* metrics on success AND failure so Prometheus (and the Observe
