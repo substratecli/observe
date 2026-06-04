@@ -2,17 +2,16 @@
    Substrate Observe — Live stream screen
    Faithful port of the prototype's LiveScreen({ live, liveBuf, feed }).
    Throughput / TTFT / requests panels are driven by a real short-window
-   poll of /api/summary (paused with the live toggle); VRAM, the incoming
-   feed and loaded-models have no Prometheus source and stay mock-badged.
+   poll of /api/summary (paused with the live toggle); incoming data
+   and loaded-models have no Prometheus source and stay mock-badged.
    ============================================================ */
 import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../app/AppContext';
 import { Panel, ModelDot, LiveDot } from '../components';
-import { Sparkline, ArcGauge } from '../components/charts';
+import { Sparkline } from '../components/charts';
 import MockBadge from '../components/states/MockBadge';
 import { CC, FONT } from '../lib/tokens';
 import { fmtInt } from '../lib/format';
-import { api, type GPULiveSnapshot } from '../lib/api';
 import { MODELS, type Job } from '../lib/mockData';
 
 
@@ -38,10 +37,6 @@ export default function LiveScreen() {
   // small EMA only clips single-poll extrapolation blips without visible lag.
   const [headlineTps, setHeadlineTps] = useState<number | undefined>(undefined);
 
-  // Live GPU snapshot + history for VRAM sparkline (polled every POLL_MS).
-  const [gpuSnap, setGpuSnap] = useState<GPULiveSnapshot | null>(null);
-  const [gpuErr, setGpuErr] = useState(false);
-  const [gpuBuf, setGpuBuf] = useState<GPULiveSnapshot[]>([]);
 
   useEffect(() => {
     if (!live) return; // paused — stop sampling
@@ -73,32 +68,6 @@ export default function LiveScreen() {
     };
   }, [live]);
 
-  // Separate poll for live GPU snapshots — independent abort controller.
-  useEffect(() => {
-    if (!live) return;
-    let cancelled = false;
-    const ctrl = new AbortController();
-    const pollGpu = async () => {
-      try {
-        const snap = await api.gpuLive(ctrl.signal);
-        if (cancelled) return;
-        setGpuErr(false);
-        setGpuSnap(snap);
-        setGpuBuf((b) => [...b.slice(-(MAX_SAMPLES - 1)), snap]);
-      } catch (e) {
-        if (!cancelled && (e as Error).name !== 'AbortError') setGpuErr(true);
-      }
-    };
-    pollGpu();
-    const id = window.setInterval(pollGpu, POLL_MS);
-    return () => {
-      cancelled = true;
-      ctrl.abort();
-      window.clearInterval(id);
-      setGpuSnap(null);
-      setGpuBuf([]);
-    };
-  }, [live]);
 
   const lastReal = samples[samples.length - 1];
   const tpsSpark: number[] = samples.map((d) => d.tps);
@@ -113,13 +82,7 @@ export default function LiveScreen() {
     return render(v);
   };
 
-  // VRAM sparkline from historical GPU snapshots.
-  const vramSpark: number[] = gpuBuf.map((s) => s.used_gb);
-
   const models = MODELS.slice(0, 4);
-
-  // Derived GPU vendor label for the badge (only when connected).
-  const gpuVendor = gpuSnap?.vendor;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
@@ -188,25 +151,6 @@ export default function LiveScreen() {
               strokeW={1.6}
             />
           </div>
-        </Panel>
-        <Panel
-          title="vram utilization"
-          right={
-            gpuErr ? (
-              <MockBadge title="No GPU hardware detected" />
-            ) : gpuVendor ? (
-              <MockBadge title={`Live from ${gpuVendor}`} />
-            ) : undefined
-          }
-          bodyStyle={{ display: 'flex', justifyContent: 'center', paddingTop: 6, paddingBottom: 6 }}
-        >
-          {gpuErr ? (
-            <span style={{ color: CC.frostDim }}>—</span>
-          ) : gpuSnap ? (
-            <ArcGauge value={Math.round(gpuSnap.usage_pct)} size={138} sub={`${gpuSnap.total_gb} GB total`} />
-          ) : (
-            <span style={{ color: CC.frostDim }}>···</span>
-          )}
         </Panel>
       </div>
 
@@ -285,39 +229,6 @@ export default function LiveScreen() {
           </div>
         </Panel>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <Panel
-            title="vram timeline"
-            right={
-              gpuErr ? (
-                <MockBadge title="No GPU hardware detected" />
-              ) : gpuVendor ? (
-                <MockBadge title={`Live from ${gpuVendor}`} />
-              ) : undefined
-            }
-          >
-            {gpuErr ? (
-              <span style={{ padding: '12px 0', color: CC.frostDim }}>No GPU hardware detected</span>
-            ) : (
-              <>
-                <Sparkline data={vramSpark.length > 1 ? vramSpark : [0, 0]} height={70} color={CC.cyan} />
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    marginTop: 8,
-                    fontFamily: FONT.mono,
-                    fontSize: 10.5,
-                    color: CC.frostDim,
-                  }}
-                >
-                  <span>−{gpuBuf.length}s</span>
-                  {gpuSnap && (
-                    <span>{gpuSnap.used_gb.toFixed(1)} GB now</span>
-                  )}
-                </div>
-              </>
-            )}
-          </Panel>
           <Panel
             title="loaded models"
             right={<MockBadge title="resident/evicted model state needs the LM Studio API" />}

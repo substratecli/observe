@@ -52,7 +52,6 @@ export interface SeriesPoint {
   tokensOut: number;
   tps: number;
   ttft: number;
-  vram: number;
   errRate: number;
   cost: number;
   ctxUse: number;
@@ -64,7 +63,6 @@ export interface SummaryDeltas {
   requests: number;
   tps: number;
   ttft: number;
-  vram: number;
   errRate: number;
   cost: number;
   ctxUse: number;
@@ -77,7 +75,6 @@ export interface Summary {
   requests: number;
   tps: number;
   ttft: number;
-  vram: number;
   errRate: number;
   cost: number;
   ctxUse: number;
@@ -100,7 +97,6 @@ export interface ModelStat extends ModelDef {
   ctxAvg: number;
   spark: number[];
   loaded: boolean;
-  vram: number;
 }
 
 export interface ToolStat {
@@ -159,7 +155,6 @@ export interface LivePoint {
   ttft: number;
   tokensOut: number;
   tokensIn: number;
-  vram: number;
   errRate: number;
 }
 
@@ -260,12 +255,11 @@ export function buildSeries(range: RangeKey): SeriesPoint[] {
     const tokensOut = Math.max(0, Math.round(requests * outPer));
     const tps = Math.max(6, gauss(44 + drift * 6, 7) - load * 5);
     const ttft = Math.max(70, gauss(260 + load * 140, 60));
-    const vram = Math.min(98, Math.max(28, 52 + load * 38 + gauss(0, 4)));
     const errRate = Math.max(0, gauss(0.9 + load * 0.7, 0.5));
     const cost = ((tokensIn + tokensOut) / 1e6) * 0.42; // $/M tokens-equiv (electricity+amort)
     const ctxUse = Math.min(0.99, Math.max(0.08, gauss(0.34 + load * 0.18, 0.08)));
     const toolCalls = Math.round(requests * gauss(1.6, 0.5));
-    pts.push({ t, requests, tokensIn, tokensOut, tps, ttft, vram, errRate, cost, ctxUse, toolCalls });
+    pts.push({ t, requests, tokensIn, tokensOut, tps, ttft, errRate, cost, ctxUse, toolCalls });
   }
   seriesCache[range] = pts;
   return pts;
@@ -290,7 +284,6 @@ export function summary(range: RangeKey): Summary {
   const requests = sum(pts, "requests");
   const tps = avg(pts, "tps");
   const ttft = avg(pts, "ttft");
-  const vram = avg(pts, "vram");
   const errRate = avg(pts, "errRate");
   const cost = sum(pts, "cost");
   const ctxUse = avg(pts, "ctxUse");
@@ -298,11 +291,11 @@ export function summary(range: RangeKey): Summary {
   // deterministic-ish deltas
   const dl = (seed: number): number => gauss(0, 1) * 0 + (rng(seed)() - 0.45) * 0.3;
   return {
-    tokensIn, tokensOut, requests, tps, ttft, vram, errRate, cost, ctxUse, toolCalls,
+    tokensIn, tokensOut, requests, tps, ttft, errRate, cost, ctxUse, toolCalls,
     tokensTotal: tokensIn + tokensOut,
     deltas: {
       tokensTotal: dl(1) + 0.12, requests: dl(2) + 0.08, tps: dl(3) + 0.03,
-      ttft: dl(4) - 0.06, vram: dl(5) + 0.02, errRate: dl(6) - 0.18,
+      ttft: dl(4) - 0.06, errRate: dl(6) - 0.18,
       cost: dl(7) + 0.09, ctxUse: dl(8) + 0.04, toolCalls: dl(9) + 0.15,
     },
   };
@@ -327,7 +320,7 @@ export function modelStats(range: RangeKey): ModelStat[] {
       ...m, requests: reqs, tokensIn: tIn, tokensOut: tOut, tps, ttft,
       errRate: err, cost: ((tIn + tOut) / 1e6) * 0.42, p50, p95, p99,
       ctxAvg: Math.min(0.98, gauss(0.3 + idx * 0.06, 0.06)), spark,
-      loaded: idx < 3, vram: m.sizeGB,
+      loaded: idx < 3,
     };
   });
 }
@@ -433,8 +426,8 @@ export function ttftHistogram(_range?: RangeKey): TtftBin[] {
 export function liveTick(prev?: LivePoint | null): LivePoint {
   const d = new Date();
   const load = loadAt(d.getHours() + d.getMinutes() / 60);
-  const base: { tps: number; vram: number; ttft: number; requests: number } =
-    prev || { tps: 44, vram: 64, ttft: 240, requests: 1 };
+  const base: { tps: number; ttft: number; requests: number } =
+    prev || { tps: 44, ttft: 240, requests: 1 };
   const tps = Math.max(8, base.tps + gauss(0, 3));
   return {
     t: Date.now(),
@@ -443,7 +436,6 @@ export function liveTick(prev?: LivePoint | null): LivePoint {
     ttft: Math.max(70, base.ttft + gauss(0, 22)),
     tokensOut: Math.round(Math.max(0, gauss(620, 180))),
     tokensIn: Math.round(Math.max(0, gauss(2100, 600))),
-    vram: Math.min(98, Math.max(40, base.vram + gauss(0, 2.2))),
     errRate: Math.max(0, gauss(0.8 + load * 0.6, 0.4)),
   };
 }

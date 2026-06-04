@@ -207,7 +207,6 @@ function DetailGrid({ isReal, rollup, mockStat, loading }: {
       { label: 'error rate', value: mockStat.errRate.toFixed(2), unit: '%' },
       { label: 'avg context', value: (mockStat.ctxAvg * 100).toFixed(0), unit: '%' },
       { label: 'consumption', value: '$' + mockStat.cost.toFixed(2) },
-      { label: 'vram footprint', value: String(mockStat.sizeGB), unit: 'GB' },
     );
   }
 

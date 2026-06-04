@@ -131,29 +131,6 @@ export interface RequestPage {
   total: number;
 }
 
-// ---- GPU VRAM summary (GET /gpu/summary) ----------------------------------
-
-export interface GPUSummaryVRAM {
-  avg: number; // average used VRAM in GB across recent request_logs
-  max: number; // maximum observed
-  current: number; // latest snapshot value
-}
-
-export interface GPUSummary {
-  vram_gb: GPUSummaryVRAM;
-  gpu_count: number;
-  source: string;
-}
-
-/** Live GPU snapshot (GET /gpu/live). */
-export interface GPULiveSnapshot {
-  timestamp: string; // RFC3339 UTC
-  vendor: string; // "NVIDIA" or "AMD"
-  gpu_count: number;
-  used_gb: number;
-  total_gb: number;
-  usage_pct: number; // 0-100 percentage
-}
 
 // ---- API surface ----------------------------------------------------------
 
@@ -254,21 +231,6 @@ export const api = {
   /** Dependency health (Prometheus reachability, LiteLLM presence, DB). */
   connections(signal?: AbortSignal): Promise<Connections> {
     return getJSON(`/health/connections`, signal);
-  },
-
-  /** GPU VRAM summary from PostgreSQL request_logs. Optional `hours` param defaults to 24h. */
-  async gpuSummary(
-    hours?: number,
-    signal?: AbortSignal,
-  ): Promise<GPUSummary> {
-    const params = new URLSearchParams();
-    if (hours !== undefined) params.set('hours', String(hours));
-    return getJSON<GPUSummary>(`/gpu/summary?${params.toString()}`, signal);
-  },
-
-  /** Live GPU snapshot from direct nvidia-smi/rocm-smi query. */
-  async gpuLive(signal?: AbortSignal): Promise<GPULiveSnapshot> {
-    return getJSON<GPULiveSnapshot>(`/gpu/live`, signal);
   },
 
   /** Histogram distribution (ttft / latency) over the window. */

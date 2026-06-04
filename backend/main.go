@@ -12,7 +12,6 @@ import (
 
 	"github.com/substrate-observe/backend/api"
 	"github.com/substrate-observe/backend/internal/db"
-	"github.com/substrate-observe/backend/internal/gpu"
 	"github.com/substrate-observe/backend/internal/litellm"
 )
 
@@ -38,12 +37,6 @@ func main() {
 	// the metrics-proxy endpoints keep working without a database.
 	store := db.New(context.Background())
 	defer store.Close()
-
-	// Start GPU VRAM poller — completely independent of LiteLLM. Runs whenever
-	// the database is available, querying nvidia-smi/rocm-smi every 30 seconds and
-	// upserting snapshots into request_logs for historical reporting.
-	gpuPoller := gpu.NewPoller(context.Background(), store, 30*time.Second)
-	gpuPoller.Start()
 
 	// Optionally poll LiteLLM's /spend/logs into request_logs so the Job History
 	// screen is served from our own store. No-op unless LITELLM_URL is set and
@@ -72,8 +65,7 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
-	// Graceful shutdown on SIGTERM/SIGINT. Stops GPU poller first, then LiteLLM
-	// poller context, then shuts down the HTTP server.
+	// Graceful shutdown on SIGTERM/SIGINT. Stops LiteLLM poller context then shuts down the HTTP server.
 	go func() {
 		sigChan := make(chan os.Signal, 1)
 		signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT)
@@ -81,7 +73,6 @@ func main() {
 
 		log.Printf("Shutting down server, received signal: %v", sig)
 
-		gpuPoller.Stop()
 		cancelPoller()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

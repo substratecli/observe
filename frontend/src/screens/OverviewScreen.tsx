@@ -225,16 +225,6 @@ export default function OverviewScreen() {
       value: (d) => Math.round(d.ttft * 1000),
     },
     {
-      kind: 'mock',
-      label: 'vram in use',
-      unit: '%',
-      value: s.vram.toFixed(0),
-      delta: s.deltas.vram,
-      goodUp: false,
-      spark: sparkOf(series, 'vram'),
-      reason: 'VRAM comes from a local GPU exporter, not LiteLLM',
-    },
-    {
       kind: 'real',
       label: 'error rate',
       unit: '%',

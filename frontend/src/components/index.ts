@@ -1,8 +1,6 @@
 /* ============================================================
    Substrate Observe — components barrel
    ============================================================ */
-export { default as VRAMBadge } from './primitives/VRAMBadge';
-
 export { default as Eyebrow } from './primitives/Eyebrow';
 export type { EyebrowProps } from './primitives/Eyebrow';
 
@@ -28,8 +26,6 @@ export { default as LiveDot } from './primitives/LiveDot';
 export type { LiveDotProps } from './primitives/LiveDot';
 
 export { default as Wordmark } from './primitives/Wordmark';
-
-export { default as VRAMCard } from './charts/VRAMCard';
 export type { WordmarkProps } from './primitives/Wordmark';
 
 export { default as Table } from './primitives/Table';
