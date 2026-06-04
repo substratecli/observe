@@ -11,7 +11,7 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     proxy: {
-      '/api': 'http://localhost:8080',
+      '/api': 'http://192.168.1.112:8080',
     },
   },
 })

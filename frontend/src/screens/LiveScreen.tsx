@@ -2,20 +2,18 @@
    Substrate Observe — Live stream screen
    Faithful port of the prototype's LiveScreen({ live, liveBuf, feed }).
    Throughput / TTFT / requests panels are driven by a real short-window
-   poll of /api/summary (paused with the live toggle); VRAM, the incoming
-   feed and loaded-models have no Prometheus source and stay mock-badged.
+   poll of /api/summary (paused with the live toggle); incoming data
+   and loaded-models have no Prometheus source and stay mock-badged.
    ============================================================ */
 import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../app/AppContext';
 import { Panel, ModelDot, LiveDot } from '../components';
-import { Sparkline, ArcGauge } from '../components/charts';
+import { Sparkline } from '../components/charts';
 import MockBadge from '../components/states/MockBadge';
 import { CC, FONT } from '../lib/tokens';
 import { fmtInt } from '../lib/format';
-import { api } from '../lib/api';
-import { MODELS, type LivePoint, type Job } from '../lib/mockData';
+import { MODELS, type Job } from '../lib/mockData';
 
-type LiveLast = Pick<LivePoint, 'tps' | 'vram' | 'ttft'>;
 
 /** One real sample derived from a short-window /api/summary poll. */
 interface LiveSample {
@@ -30,7 +28,7 @@ const MAX_SAMPLES = 60; // rolling buffer length for sparklines
 const EMA_ALPHA = 0.4; // light smoothing — tames histogram-extrapolation blips without adding lag
 
 export default function LiveScreen() {
-  const { live, liveBuf, feed } = useApp();
+  const { live, feed } = useApp();
 
   // Real throughput / ttft / request samples polled from the backend.
   const [samples, setSamples] = useState<LiveSample[]>([]);
@@ -38,6 +36,7 @@ export default function LiveScreen() {
   // Lightly-smoothed headline TPS — the 15s window is already an integral, so a
   // small EMA only clips single-poll extrapolation blips without visible lag.
   const [headlineTps, setHeadlineTps] = useState<number | undefined>(undefined);
+
 
   useEffect(() => {
     if (!live) return; // paused — stop sampling
@@ -69,6 +68,7 @@ export default function LiveScreen() {
     };
   }, [live]);
 
+
   const lastReal = samples[samples.length - 1];
   const tpsSpark: number[] = samples.map((d) => d.tps);
   const ttftSpark: number[] = samples.map((d) => d.ttft);
@@ -82,9 +82,6 @@ export default function LiveScreen() {
     return render(v);
   };
 
-  // VRAM still comes from the mock live buffer (no GPU exporter wired).
-  const last: LiveLast = liveBuf[liveBuf.length - 1] ?? { tps: 44, vram: 64, ttft: 240 };
-  const vramSpark: number[] = liveBuf.map((d) => d.vram);
   const models = MODELS.slice(0, 4);
 
   return (
@@ -154,13 +151,6 @@ export default function LiveScreen() {
               strokeW={1.6}
             />
           </div>
-        </Panel>
-        <Panel
-          title="vram utilization"
-          right={<MockBadge title="VRAM comes from a local GPU exporter, not LiteLLM" />}
-          bodyStyle={{ display: 'flex', justifyContent: 'center', paddingTop: 6, paddingBottom: 6 }}
-        >
-          <ArcGauge value={last.vram} size={138} sub="48 GB total" />
         </Panel>
       </div>
 
@@ -239,25 +229,6 @@ export default function LiveScreen() {
           </div>
         </Panel>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <Panel
-            title="vram timeline"
-            right={<MockBadge title="VRAM comes from a local GPU exporter, not LiteLLM" />}
-          >
-            <Sparkline data={vramSpark.length > 1 ? vramSpark : [0, 0]} height={70} color={CC.cyan} />
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                marginTop: 8,
-                fontFamily: FONT.mono,
-                fontSize: 10.5,
-                color: CC.frostDim,
-              }}
-            >
-              <span>−{liveBuf.length}s</span>
-              <span>{last.vram.toFixed(1)}% now</span>
-            </div>
-          </Panel>
           <Panel
             title="loaded models"
             right={<MockBadge title="resident/evicted model state needs the LM Studio API" />}

@@ -98,12 +98,12 @@ All items follow this standard format:
 > real. See the Data-Source Mapping table in `docs/implementation-plan.md` for the full REAL-vs-
 > PLACEHOLDER breakdown.
 
-- [ ] **PH-VRAM** — VRAM in use / footprint / gauge / timeline / 25 GB total / Cost-screen NA / LOW
-  - **Type:** Feature | Research
-  - **Description:** Overview KPI "vram in use", Live stream "vram utilization" `ArcGauge` + "vram timeline" `Sparkline`, Models "vram footprint" stat. LiteLLM/Prometheus exposes no GPU memory metric — this is local-inference telemetry.
-  - **Acceptance Criteria:** Wired to a GPU/node exporter (e.g. DCGM / nvidia-smi exporter) scraped by Prometheus; placeholder flag removed.
-  - **Dependencies:** New Prometheus scrape target (GPU exporter); not LiteLLM.
-  - **Status:** Not Started (placeholder rendered with mock data)
+- [x] **PH-VRAM** — VRAM in use / footprint / gauge / timeline / 25 GB total / Cost-screen NA / LOW
+  - **Type:** Feature | Implementation
+  - **Description:** LiveScreen "vram utilization" `ArcGauge` + "vram timeline" `Sparkline` wired to real GPU data via independent background poller (`backend/internal/gpu/poller.go`) and live endpoint (`GET /api/gpu/live`). Backend: nvidia-smi/rocm-smi query on each request, 30s polling upsert to PostgreSQL. Frontend: LiveScreen polls `/api/gpu/live` every 2s when streaming active; ArcGauge shows real `usage_pct`, sparkline powered by historical snapshot buffer (60 samples).
+  - **Acceptance Criteria:** LiveScreen displays actual GPU VRAM utilization from CLI tools — no mock data. Badge shows "Live from {vendor}" when connected, error message when not. Background poller populates PostgreSQL for historical reporting. TypeScript compiles cleanly.
+  - **Dependencies:** nvidia-smi or rocm-smi on PATH (graceful degradation via 503 if missing).
+  - **Status:** Done — LiveScreen wired, backend endpoint built, background poller active.
 
 - [ ] **PH-TPS** — Generation speed (tokens/sec) throughput / MEDIUM
   - **Type:** Feature

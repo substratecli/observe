@@ -31,9 +31,8 @@ just point the base URL at the in-repo proxy and select the `cto-foundry` model.
 Set these in your shell environment (PowerShell example):
 
 ```powershell
-$env:COPILOT_MODEL                     = "cto-foundry"
-$env:COPILOT_OFFLINE                   = "true"
-$env:COPILOT_PROVIDER_BASE_URL         = "http://localhost:4000/v1"
+$env:COPILOT_MODEL                     = "Kimi-K2.6"
+$env:COPILOT_PROVIDER_BASE_URL         = "http://192.168.1.1:4000/v1"
 $env:COPILOT_PROVIDER_MAX_OUTPUT_TOKENS = "40000"
 $env:COPILOT_PROVIDER_MAX_PROMPT_TOKENS = "80000"
 ```
@@ -41,7 +40,7 @@ $env:COPILOT_PROVIDER_MAX_PROMPT_TOKENS = "80000"
 bash/zsh:
 
 ```bash
-export COPILOT_MODEL=cto-foundry
+export COPILOT_MODEL=Kimi-K2.6
 export COPILOT_OFFLINE=true
 export COPILOT_PROVIDER_BASE_URL=http://localhost:4000/v1
 export COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=40000
@@ -49,6 +48,7 @@ export COPILOT_PROVIDER_MAX_PROMPT_TOKENS=80000
 ```
 
 Notes:
+
 - **`COPILOT_MODEL`** must match a `model_name` in `litellm/config.yaml`
   (`cto-foundry`).
 - **`COPILOT_PROVIDER_BASE_URL`** keeps the `/v1` suffix (OpenAI-compatible path).

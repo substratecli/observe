@@ -19,6 +19,7 @@ import type { TimePoint } from '../components/charts';
 import { Eyebrow, Panel, Table, ModelDot } from '../components';
 import { TimeChart, Sparkline, PercentileBar } from '../components/charts';
 import DataState from '../components/states/DataState';
+import MockBadge from '../components/states/MockBadge';
 
 /* ---- mock data (fallback when backend unavailable) --- */
 import { buildSeries, gauss, modelStats, type ModelStat, type RangeKey } from '../lib/mockData';
@@ -48,6 +49,49 @@ function SectionHead({ num, title, right }: { num: string; title: React.ReactNod
       </h2>
       <div style={{ flex: 1, height: 1, background: CC.rule }} />
       {right}
+    </div>
+  );
+}
+
+/* ---- advisory banner shown when the screen falls back to placeholder data ---
+   Models only appear once LiteLLM has recorded at least one request (the `model`
+   label must exist in Prometheus). Explain that clearly rather than silently
+   showing mock data. */
+function PlaceholderBanner({ reason }: { reason: 'no-models' | 'backend-error' }) {
+  return (
+    <div
+      role="status"
+      style={{
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 12,
+        padding: '12px 16px',
+        background: CC.ink2,
+        borderLeft: `3px solid ${CC.amber}`,
+        border: `1px solid ${CC.ruleSoft}`,
+        borderLeftWidth: 3,
+        borderLeftColor: CC.amber,
+      }}
+    >
+      <MockBadge title="placeholder data — no live model metrics yet" style={{ marginTop: 2 }} />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <span style={{ fontFamily: FONT.display, fontSize: 13, fontWeight: 600, color: CC.frost }}>
+          {reason === 'backend-error'
+            ? 'Showing placeholder data — could not reach the backend'
+            : 'Showing placeholder data — no model metrics found yet'}
+        </span>
+        <span style={{ fontFamily: FONT.mono, fontSize: 11.5, lineHeight: 1.5, color: CC.frostSoft }}>
+          {reason === 'backend-error' ? (
+            <>The dashboard backend or Prometheus is unreachable. Check that the stack is up
+            (<code>docker compose ps</code>) and reload.</>
+          ) : (
+            <>Prometheus has no <code>litellm_*</code> series with a <code>model</code> label yet.
+            Send one request through LiteLLM — e.g. via Copilot CLI, or
+            {' '}<code>curl http://localhost:4000/v1/chat/completions …</code> — and your models
+            appear here automatically within ~5s (one scrape interval).</>
+          )}
+        </span>
+      </div>
     </div>
   );
 }
@@ -163,7 +207,6 @@ function DetailGrid({ isReal, rollup, mockStat, loading }: {
       { label: 'error rate', value: mockStat.errRate.toFixed(2), unit: '%' },
       { label: 'avg context', value: (mockStat.ctxAvg * 100).toFixed(0), unit: '%' },
       { label: 'consumption', value: '$' + mockStat.cost.toFixed(2) },
-      { label: 'vram footprint', value: String(mockStat.sizeGB), unit: 'GB' },
     );
   }
 
@@ -474,6 +517,11 @@ export default function ModelsScreen() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+      {/* advisory banner when not in real mode (placeholder/mock data) */}
+      {!modelsLoading && !isRealMode && (
+        <PlaceholderBanner reason={modelsError ? 'backend-error' : 'no-models'} />
+      )}
+
       {/* model picker chips  real from API or fallback to mock */}
       {modelsLoading ? (
         <div style={{ padding: '14px 18px', color: CC.frostSoft, fontFamily: FONT.mono, fontSize: 13 }}>

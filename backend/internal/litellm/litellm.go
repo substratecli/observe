@@ -164,6 +164,7 @@ func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 		log.Printf("LiteLLM poller: fetch failed: %v", err)
 		return
 	}
+
 	out := make([]db.RequestLog, 0, len(logs))
 	for _, l := range logs {
 		if rl, ok := ToRequestLog(l); ok {

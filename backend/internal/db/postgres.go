@@ -104,17 +104,17 @@ var migrationStatements = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_config_changes_created_at ON config_changes (created_at DESC)`,
 	`CREATE TABLE IF NOT EXISTS request_logs (
-		id          TEXT PRIMARY KEY,
-		ts          TIMESTAMPTZ NOT NULL,
-		client      TEXT NOT NULL DEFAULT '',
-		model       TEXT NOT NULL DEFAULT '',
-		call_type   TEXT NOT NULL DEFAULT '',
-		tokens_in   BIGINT NOT NULL DEFAULT 0,
-		tokens_out  BIGINT NOT NULL DEFAULT 0,
-		ttft_ms     DOUBLE PRECISION NOT NULL DEFAULT 0,
-		tools       INTEGER NOT NULL DEFAULT 0,
-		status      TEXT NOT NULL DEFAULT 'ok',
-		spend       DOUBLE PRECISION NOT NULL DEFAULT 0,
+		id        TEXT PRIMARY KEY,
+		ts        TIMESTAMPTZ NOT NULL,
+		client    TEXT NOT NULL DEFAULT '',
+		model     TEXT NOT NULL DEFAULT '',
+		call_type TEXT NOT NULL DEFAULT '',
+		tokens_in BIGINT NOT NULL DEFAULT 0,
+		tokens_out BIGINT NOT NULL DEFAULT 0,
+		ttft_ms   DOUBLE PRECISION NOT NULL DEFAULT 0,
+		tools     INTEGER NOT NULL DEFAULT 0,
+		status    TEXT NOT NULL DEFAULT 'ok',
+		spend     DOUBLE PRECISION NOT NULL DEFAULT 0,
 		duration_ms DOUBLE PRECISION NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_request_logs_ts ON request_logs (ts DESC)`,
@@ -311,18 +311,18 @@ func (s *Store) InsertConfigChange(ctx context.Context, c ConfigChange) (ConfigC
 // endpoint and persisted so the Job History screen can be served from our own
 // database rather than hitting LiteLLM on every page load.
 type RequestLog struct {
-	ID         string
-	Ts         time.Time
-	Client     string
-	Model      string
-	CallType   string
-	TokensIn   int64
-	TokensOut  int64
-	TTFTMs     float64
-	Tools      int
-	Status     string
-	Spend      float64
-	DurationMs float64
+	ID           string
+	Ts           time.Time
+	Client       string
+	Model        string
+	CallType     string
+	TokensIn     int64
+	TokensOut    int64
+	TTFTMs       float64
+	Tools        int
+	Status       string
+	Spend        float64
+	DurationMs   float64
 }
 
 // RequestLogFilter narrows ListRequestLogs. Zero-value fields are ignored; a
