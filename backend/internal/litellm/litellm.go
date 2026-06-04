@@ -119,6 +119,56 @@ func ToRequestLog(s SpendLog) (db.RequestLog, bool) {
 	}, true
 }
 
+// ToRequestLogWithEnrichment maps a SpendLog to db.RequestLog and enriches it
+// with VRAM data via the provided enricher. It calculates context_length from
+// prompt_tokens + completion_tokens. Returns ok=false when the record lacks a
+// usable id. On VRAM detection failure the enricher fields are set to zero
+// values (graceful degradation).
+func ToRequestLogWithEnrichment(s SpendLog, enricher *VRAMEnricher) (db.RequestLog, bool) {
+	if strings.TrimSpace(s.RequestID) == "" {
+		return db.RequestLog{}, false
+	}
+
+	var vramGB float64
+	var vramSource string
+	if enricher != nil {
+		vram, err := enricher.DetectVRAM()
+		if err == nil && vram > 0 {
+			vramGB = vram
+			vramSource = "native"
+		}
+	}
+
+	contextLength := int(toInt(s.PromptTokens)) + int(toInt(s.CompletionTokens))
+
+	startT := parseTime(s.StartTime)
+	endT := parseTime(s.EndTime)
+	durationMs := 0.0
+	if !startT.IsZero() && !endT.IsZero() && endT.After(startT) {
+		durationMs = float64(endT.Sub(startT).Milliseconds())
+	}
+
+	client := firstNonEmpty(s.EndUser, s.User, s.APIKey)
+
+	return db.RequestLog{
+		ID:            s.RequestID,
+		Ts:            startT,
+		Client:        client,
+		Model:         s.Model,
+		CallType:      s.CallType,
+		TokensIn:      toInt(s.PromptTokens),
+		TokensOut:     toInt(s.CompletionTokens),
+		TTFTMs:        0, // spend logs do not expose TTFT
+		Tools:         0,
+		Status:        normaliseStatus(s.Status),
+		Spend:         s.Spend,
+		DurationMs:    durationMs,
+		VRAMGB:        vramGB,
+		ContextLength: contextLength,
+		VRAMSource:    vramSource,
+	}, true
+}
+
 // StartPoller launches a background goroutine that periodically fetches new
 // spend logs and upserts them. It runs until ctx is cancelled. A nil/disabled
 // store causes it to log and return without starting.
@@ -164,9 +214,12 @@ func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 		log.Printf("LiteLLM poller: fetch failed: %v", err)
 		return
 	}
+
+	enricher := NewVRAMEnricher()
+
 	out := make([]db.RequestLog, 0, len(logs))
 	for _, l := range logs {
-		if rl, ok := ToRequestLog(l); ok {
+		if rl, ok := ToRequestLogWithEnrichment(l, enricher); ok {
 			out = append(out, rl)
 		}
 	}

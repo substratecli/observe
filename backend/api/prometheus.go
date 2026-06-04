@@ -78,6 +78,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/histogram", h.handleHistogram)
 	mux.HandleFunc("GET /api/heatmap", h.handleHeatmap)
 	mux.HandleFunc("GET /api/health/connections", h.handleConnections)
+	mux.HandleFunc("GET /api/gpu/summary", h.handleGPUSummary)
+	mux.HandleFunc("GET /api/gpu/live", h.handleGPULive)
 
 	// PostgreSQL-backed config persistence (tolerant of a nil/disabled store).
 	h.registerConfigRoutes(mux)

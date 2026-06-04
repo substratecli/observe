@@ -104,18 +104,21 @@ var migrationStatements = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_config_changes_created_at ON config_changes (created_at DESC)`,
 	`CREATE TABLE IF NOT EXISTS request_logs (
-		id          TEXT PRIMARY KEY,
-		ts          TIMESTAMPTZ NOT NULL,
-		client      TEXT NOT NULL DEFAULT '',
-		model       TEXT NOT NULL DEFAULT '',
-		call_type   TEXT NOT NULL DEFAULT '',
-		tokens_in   BIGINT NOT NULL DEFAULT 0,
-		tokens_out  BIGINT NOT NULL DEFAULT 0,
-		ttft_ms     DOUBLE PRECISION NOT NULL DEFAULT 0,
-		tools       INTEGER NOT NULL DEFAULT 0,
-		status      TEXT NOT NULL DEFAULT 'ok',
-		spend       DOUBLE PRECISION NOT NULL DEFAULT 0,
-		duration_ms DOUBLE PRECISION NOT NULL DEFAULT 0
+		id               TEXT PRIMARY KEY,
+		ts               TIMESTAMPTZ NOT NULL,
+		client           TEXT NOT NULL DEFAULT '',
+		model            TEXT NOT NULL DEFAULT '',
+		call_type        TEXT NOT NULL DEFAULT '',
+		tokens_in        BIGINT NOT NULL DEFAULT 0,
+		tokens_out       BIGINT NOT NULL DEFAULT 0,
+		ttft_ms          DOUBLE PRECISION NOT NULL DEFAULT 0,
+		tools            INTEGER NOT NULL DEFAULT 0,
+		status           TEXT NOT NULL DEFAULT 'ok',
+		spend            DOUBLE PRECISION NOT NULL DEFAULT 0,
+		duration_ms      DOUBLE PRECISION NOT NULL DEFAULT 0,
+		vram_gb          DOUBLE PRECISION NOT NULL DEFAULT 0,
+		context_length   INTEGER NOT NULL DEFAULT 0,
+		vram_source      TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_request_logs_ts ON request_logs (ts DESC)`,
 }
@@ -309,20 +312,25 @@ func (s *Store) InsertConfigChange(ctx context.Context, c ConfigChange) (ConfigC
 
 // RequestLog is a single LiteLLM request, sourced from the proxy's /spend/logs
 // endpoint and persisted so the Job History screen can be served from our own
-// database rather than hitting LiteLLM on every page load.
+// database rather than hitting LiteLLM on every page load. VRAM enrichment is
+// optional — if no native GPU tool was found during poller execution, vram_gb
+// will be 0 and vram_source empty.
 type RequestLog struct {
-	ID         string
-	Ts         time.Time
-	Client     string
-	Model      string
-	CallType   string
-	TokensIn   int64
-	TokensOut  int64
-	TTFTMs     float64
-	Tools      int
-	Status     string
-	Spend      float64
-	DurationMs float64
+	ID             string
+	Ts             time.Time
+	Client         string
+	Model          string
+	CallType       string
+	TokensIn       int64
+	TokensOut      int64
+	TTFTMs         float64
+	Tools          int
+	Status         string
+	Spend          float64
+	DurationMs     float64
+	VRAMGB         float64
+	ContextLength  int
+	VRAMSource     string
 }
 
 // RequestLogFilter narrows ListRequestLogs. Zero-value fields are ignored; a
@@ -349,17 +357,20 @@ func (s *Store) UpsertRequestLogs(ctx context.Context, logs []RequestLog) error 
 	batch := &pgx.Batch{}
 	const stmt = `
 		INSERT INTO request_logs
-			(id, ts, client, model, call_type, tokens_in, tokens_out, ttft_ms, tools, status, spend, duration_ms)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+			(id, ts, client, model, call_type, tokens_in, tokens_out, ttft_ms, tools, status, spend, duration_ms, vram_gb, context_length, vram_source)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 		ON CONFLICT (id) DO UPDATE SET
 			ts = EXCLUDED.ts, client = EXCLUDED.client, model = EXCLUDED.model,
 			call_type = EXCLUDED.call_type, tokens_in = EXCLUDED.tokens_in,
 			tokens_out = EXCLUDED.tokens_out, ttft_ms = EXCLUDED.ttft_ms,
 			tools = EXCLUDED.tools, status = EXCLUDED.status,
-			spend = EXCLUDED.spend, duration_ms = EXCLUDED.duration_ms`
+			spend = EXCLUDED.spend, duration_ms = EXCLUDED.duration_ms,
+			vram_gb = EXCLUDED.vram_gb, context_length = EXCLUDED.context_length,
+			vram_source = EXCLUDED.vram_source`
 	for _, l := range logs {
 		batch.Queue(stmt, l.ID, l.Ts, l.Client, l.Model, l.CallType,
-			l.TokensIn, l.TokensOut, l.TTFTMs, l.Tools, l.Status, l.Spend, l.DurationMs)
+			l.TokensIn, l.TokensOut, l.TTFTMs, l.Tools, l.Status, l.Spend, l.DurationMs,
+			l.VRAMGB, l.ContextLength, l.VRAMSource)
 	}
 	br := s.pool.SendBatch(ctx, batch)
 	defer br.Close()
@@ -419,7 +430,7 @@ func (s *Store) ListRequestLogs(ctx context.Context, f RequestLogFilter) ([]Requ
 	pagedArgs := append(append([]interface{}{}, args...), limit, f.Offset)
 	query := fmt.Sprintf(`
 		SELECT id, ts, client, model, call_type, tokens_in, tokens_out,
-		       ttft_ms, tools, status, spend, duration_ms
+		       ttft_ms, tools, status, spend, duration_ms, vram_gb, context_length, vram_source
 		FROM request_logs %s
 		ORDER BY ts DESC, id DESC
 		LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2)
@@ -434,7 +445,8 @@ func (s *Store) ListRequestLogs(ctx context.Context, f RequestLogFilter) ([]Requ
 	for rows.Next() {
 		var l RequestLog
 		if err := rows.Scan(&l.ID, &l.Ts, &l.Client, &l.Model, &l.CallType,
-			&l.TokensIn, &l.TokensOut, &l.TTFTMs, &l.Tools, &l.Status, &l.Spend, &l.DurationMs); err != nil {
+			&l.TokensIn, &l.TokensOut, &l.TTFTMs, &l.Tools, &l.Status, &l.Spend, &l.DurationMs,
+			&l.VRAMGB, &l.ContextLength, &l.VRAMSource); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, l)

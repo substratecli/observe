@@ -9,14 +9,18 @@
 # (git-ignored). See `.env.example` for the variables you must set.
 
 model_list:
-  # Azure AI Foundry model exposed as BYOK for GitHub Copilot CLI and any other
-  # OpenAI-compatible client. Clients reference it by `model_name` ("cto-foundry").
+  # Local model served by LM Studio on the Windows host. Because LiteLLM runs
+  # INSIDE a container, it must reach the host via `host.docker.internal` — NOT
+  # `localhost` (which would resolve to the container itself). The litellm
+  # service in docker-compose.yml maps host.docker.internal -> host-gateway.
   - model_name: local-copilot
     litellm_params:
       model: lm_studio/local-copilot # lm_studio/ + your model ID
-      api_base: http://localhost:1234/v1 # reaches LM Studio on your Windows host
+      api_base: http://host.docker.internal:1234/v1 # LM Studio on the Windows host (NOT localhost)
       api_key: "lm-studio" # LM Studio ignores this; LiteLLM needs a value
 
+  # Azure AI Foundry model exposed as BYOK for GitHub Copilot CLI and any other
+  # OpenAI-compatible client. Clients reference it by `model_name`.
   - model_name: kimi-k2.6
     litellm_params:
       # azure_ai/ is the idiomatic provider for Azure AI Foundry "Models"
