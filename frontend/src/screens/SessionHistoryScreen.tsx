@@ -925,7 +925,60 @@ function TraceWaterfall({
   );
 }
 
-// ---- TokenStream (cumulative area chart) -----------------------------------
+// ---- TokenStream (cumulative staircase — burst-style token arrival) --------
+
+// Deterministic LCG seeded from job metrics so the shape is stable on re-render
+// but looks authentically bursty. Generates a staircase of N arrival events
+// between TTFT and end-of-generation, chunked with random-ish burst sizes.
+function burstPts(
+  ttftMs: number,
+  durationMs: number,
+  tokensOut: number,
+): { ms: number; tok: number }[] {
+  const genDur = durationMs - ttftMs;
+  if (genDur <= 0 || tokensOut <= 0) {
+    return [
+      { ms: 0, tok: 0 },
+      { ms: ttftMs, tok: 0 },
+      { ms: durationMs, tok: tokensOut },
+    ];
+  }
+
+  // LCG pseudo-random seeded deterministically from the job's own numbers.
+  let seed = Math.abs(Math.round(ttftMs * 7 + tokensOut * 3 + durationMs * 11)) >>> 0;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+
+  // Number of bursts scales with token count — more tokens → more visible steps.
+  const N = Math.min(16, Math.max(4, Math.round(tokensOut / 25)));
+
+  // Random arrival times, sorted, within the generation window.
+  const times = Array.from({ length: N }, () => rand()).sort((a, b) => a - b);
+
+  // Random chunk sizes that sum to tokensOut exactly.
+  const chunks: number[] = [];
+  let remaining = tokensOut;
+  for (let i = 0; i < N - 1; i++) {
+    const chunk = Math.max(1, Math.round(rand() * (remaining / (N - i)) * 1.8));
+    chunks.push(Math.min(chunk, remaining - (N - i - 1)));
+    remaining -= chunks[i];
+  }
+  chunks.push(Math.max(1, remaining));
+
+  // Build staircase: flat → vertical step at each burst arrival.
+  const pts: { ms: number; tok: number }[] = [{ ms: 0, tok: 0 }, { ms: ttftMs, tok: 0 }];
+  let cumTok = 0;
+  for (let i = 0; i < N; i++) {
+    const ms = ttftMs + times[i] * genDur;
+    pts.push({ ms, tok: cumTok });        // flat before burst
+    cumTok = Math.min(tokensOut, cumTok + chunks[i]);
+    pts.push({ ms, tok: cumTok });        // vertical step up
+  }
+  pts.push({ ms: durationMs, tok: tokensOut });
+  return pts;
+}
 
 function TokenStream({
   durationMs,
@@ -947,11 +1000,11 @@ function TokenStream({
   const Y = (v: number) => padT + plotH - (v / maxTok) * plotH;
   const ttftX = X(ttftMs);
 
-  const pts = [
-    { ms: 0, tok: 0 },
-    { ms: ttftMs, tok: 0 },
-    { ms: durationMs, tok: tokensOut },
-  ];
+  // Stable staircase — recomputed only when job metrics change.
+  const pts = useMemo(
+    () => burstPts(ttftMs, durationMs, tokensOut),
+    [ttftMs, durationMs, tokensOut],
+  );
 
   const line = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.ms).toFixed(1)},${Y(p.tok).toFixed(1)}`).join(' ');
   const fill = `${line} L${X(total).toFixed(1)},${Y(0)} L${X(0)},${Y(0)} Z`;
