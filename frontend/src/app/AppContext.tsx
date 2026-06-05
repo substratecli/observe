@@ -25,6 +25,7 @@ const ROUTE_PATH: Record<RouteId, string> = {
   overview: '/',
   live: '/live',
   models: '/models',
+  sessions: '/sessions',
   jobs: '/jobs',
   tools: '/tools',
   costs: '/costs',

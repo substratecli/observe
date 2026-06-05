@@ -18,6 +18,7 @@ import { ConnectionProvider } from './app/ConnectionContext';
 import OverviewScreen from './screens/OverviewScreen';
 import LiveScreen from './screens/LiveScreen';
 import ModelsScreen from './screens/ModelsScreen';
+import SessionHistoryScreen from './screens/SessionHistoryScreen';
 import JobsScreen from './screens/JobsScreen';
 import ToolsScreen from './screens/ToolsScreen';
 import CostsScreen from './screens/CostsScreen';
@@ -28,6 +29,7 @@ const ROUTE_PATH: Record<RouteId, string> = {
   overview: '/',
   live: '/live',
   models: '/models',
+  sessions: '/sessions',
   jobs: '/jobs',
   tools: '/tools',
   costs: '/costs',
@@ -42,6 +44,7 @@ const TITLES: Record<RouteId, [crumb: string, title: string]> = {
   overview: ['monitor', 'Overview'],
   live: ['monitor', 'Live stream'],
   models: ['analyze', 'Models'],
+  sessions: ['analyze', 'Session history'],
   jobs: ['analyze', 'Job history'],
   tools: ['analyze', 'Tool usage'],
   costs: ['account', 'Costs & consumption'],
@@ -83,6 +86,7 @@ function Shell() {
               <Route path="/" element={<OverviewScreen />} />
               <Route path="/live" element={<LiveScreen />} />
               <Route path="/models" element={<ModelsScreen />} />
+              <Route path="/sessions" element={<SessionHistoryScreen />} />
               <Route path="/jobs" element={<JobsScreen />} />
               <Route path="/tools" element={<ToolsScreen />} />
               <Route path="/costs" element={<CostsScreen />} />

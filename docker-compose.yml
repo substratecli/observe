@@ -36,6 +36,7 @@ services:
       - "4000:4000"
     environment:
       DATABASE_URL: postgresql://substrate:substrate@postgres:5432/litellm?sslmode=disable
+      STORE_PROMPTS_IN_SPEND_LOGS: "true"
     depends_on:
       postgres:
         condition: service_healthy

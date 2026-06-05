@@ -96,6 +96,10 @@ type SpendLog struct {
 	Status           string      `json:"status"`
 	// tool_calls captures OpenAI-format tool call arrays from LiteLLM responses.
 	ToolCalls json.RawMessage `json:"tool_calls,omitempty"`
+	// Session / prompt fields — populated when STORE_PROMPTS_IN_SPEND_LOGS=true.
+	SessionID string          `json:"session_id,omitempty"`
+	Messages  json.RawMessage `json:"messages,omitempty"`  // prompt messages array
+	Response  json.RawMessage `json:"response,omitempty"`  // completion response
 }
 
 // FetchSpendLogs returns spend logs from the LiteLLM proxy. It fetches the
@@ -162,20 +166,29 @@ func ToRequestLog(s SpendLog) (db.RequestLog, bool) {
 		toolCallCount, toolsJSON = extractToolMetadata(s.ToolCalls)
 	}
 
+	// Normalise prompt messages: nil if empty.
+	var promptMessages json.RawMessage
+	if len(s.Messages) > 0 {
+		promptMessages = s.Messages
+	}
+
 	return db.RequestLog{
-		ID:          s.RequestID,
-		Ts:          startT,
-		Client:      client,
-		Model:       s.Model,
-		CallType:    s.CallType,
-		TokensIn:    toInt(s.PromptTokens),
-		TokensOut:   toInt(s.CompletionTokens),
-		TTFTMs:      computeTTFT(s.CompletionStartTime, s.StartTime, durationMs),
-		Tools:       toolsJSON,
-		ToolCallCount: toolCallCount,
-		Status:      normaliseStatus(s.Status),
-		Spend:       s.Spend,
-		DurationMs:  durationMs,
+		ID:             s.RequestID,
+		Ts:             startT,
+		Client:         client,
+		Model:          s.Model,
+		CallType:       s.CallType,
+		TokensIn:       toInt(s.PromptTokens),
+		TokensOut:      toInt(s.CompletionTokens),
+		TTFTMs:         computeTTFT(s.CompletionStartTime, s.StartTime, durationMs),
+		Tools:          toolsJSON,
+		ToolCallCount:  toolCallCount,
+		Status:         normaliseStatus(s.Status),
+		Spend:          s.Spend,
+		DurationMs:     durationMs,
+		SessionID:      s.SessionID,
+		PromptMessages: promptMessages,
+		ResponseText:   extractResponseText(s.Response),
 	}, true
 }
 
@@ -436,4 +449,24 @@ func computeTTFT(completionStartStr, startStr string, durationMs float64) float6
 		return durationMs
 	}
 	return ttft
+}
+
+// extractResponseText pulls the first choice's message content from an
+// OpenAI-format completion response stored in a spend log.
+// Shape: {choices:[{message:{content:"..."}}]}
+func extractResponseText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var resp struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Choices) == 0 {
+		return ""
+	}
+	return resp.Choices[0].Message.Content
 }

@@ -6,6 +6,7 @@ export type RouteId =
   | 'overview'
   | 'live'
   | 'models'
+  | 'sessions'
   | 'jobs'
   | 'tools'
   | 'costs'
@@ -25,7 +26,7 @@ const GROUPS: ReadonlyArray<NavGroup> = [
   { h: 'monitor', items: [['overview', 'Overview'], ['live', 'Live Stream']] },
   {
     h: 'analyze',
-    items: [['models', 'Models'], ['jobs', 'Job History'], ['tools', 'Tool Usage']],
+    items: [['models', 'Models'], ['sessions', 'Session History'], ['jobs', 'Job History'], ['tools', 'Tool Usage']],
   },
   {
     h: 'account',
