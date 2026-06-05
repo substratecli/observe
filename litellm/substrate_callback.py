@@ -88,10 +88,29 @@ def _extract_tool_calls(response_obj: Any) -> List[Dict[str, Any]]:
 class SubstrateCallbackHandler:
     """LiteLLM custom callback that ships tool-call data to Substrate Observe.
 
-    Registered via litellm_settings.callbacks in config.yaml.
-    Implements the duck-typed interface LiteLLM expects for custom loggers:
-      async_log_success_event(kwargs, response_obj, start_time, end_time)
+    Registered via litellm_settings.success_callback in config.yaml.
+    Implements both sync and async variants so it fires regardless of whether
+    LiteLLM routes the request through its async or sync code path.
     """
+
+    def log_success_event(
+        self,
+        kwargs: Dict[str, Any],
+        response_obj: Any,
+        start_time: Any,
+        end_time: Any,
+    ) -> None:
+        """Sync variant — called for non-streaming / sync completions."""
+        import asyncio  # noqa: PLC0415
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                loop.create_task(self._handle(kwargs, response_obj, start_time))
+            else:
+                loop.run_until_complete(self._handle(kwargs, response_obj, start_time))
+        except Exception as exc:
+            req = kwargs.get("litellm_call_id") or kwargs.get("id") or "?"
+            logger.error("substrate_callback(sync): error for %s: %s", req, exc)
 
     async def async_log_success_event(
         self,
@@ -100,11 +119,12 @@ class SubstrateCallbackHandler:
         start_time: Any,
         end_time: Any,
     ) -> None:
+        """Async variant — called for async / streaming completions."""
         try:
             await self._handle(kwargs, response_obj, start_time)
         except Exception as exc:
             req = kwargs.get("litellm_call_id") or kwargs.get("id") or "?"
-            logger.error("substrate_callback: unhandled error for %s: %s", req, exc)
+            logger.error("substrate_callback(async): error for %s: %s", req, exc)
 
     async def _handle(
         self,
@@ -112,21 +132,55 @@ class SubstrateCallbackHandler:
         response_obj: Any,
         start_time: Any,
     ) -> None:
-        tool_calls = _extract_tool_calls(response_obj)
-        if not tool_calls:
-            return  # nothing to report  skip non-tool-using requests
-
-        # litellm_call_id is the same value stored as request_id in spend logs.
         request_id = (
             kwargs.get("litellm_call_id")
             or kwargs.get("id")
             or ""
         )
-        if not request_id:
-            logger.debug("substrate_callback: no request_id, skipping")
+        model = kwargs.get("model", "")
+
+        # --- Diagnostic: log every callback invocation so we know it fires ---
+        logger.info(
+            "substrate_callback fired: request_id=%s model=%s response_type=%s",
+            request_id, model, type(response_obj).__name__,
+        )
+
+        # Inspect the response structure to diagnose tool_call extraction issues.
+        try:
+            choices = getattr(response_obj, "choices", None)
+            if choices:
+                for i, choice in enumerate(choices):
+                    msg = getattr(choice, "message", None)
+                    finish = getattr(choice, "finish_reason", None)
+                    tc = getattr(msg, "tool_calls", None) if msg else None
+                    logger.info(
+                        "substrate_callback: choice[%d] finish_reason=%s tool_calls=%s",
+                        i, finish, tc,
+                    )
+            elif isinstance(response_obj, dict):
+                logger.info(
+                    "substrate_callback: dict response keys=%s",
+                    list(response_obj.keys()),
+                )
+            else:
+                logger.info(
+                    "substrate_callback: no choices attr, repr=%s",
+                    repr(response_obj)[:200],
+                )
+        except Exception as diag_exc:
+            logger.warning("substrate_callback: diagnostic inspection failed: %s", diag_exc)
+
+        tool_calls = _extract_tool_calls(response_obj)
+        if not tool_calls:
+            logger.info(
+                "substrate_callback: no tool_calls extracted for request %s — skipping",
+                request_id,
+            )
             return
 
-        model = kwargs.get("model", "")
+        if not request_id:
+            logger.warning("substrate_callback: no request_id, dropping %d tool call(s)", len(tool_calls))
+            return
 
         # Normalise timestamp to RFC3339.
         ts = ""
@@ -144,24 +198,33 @@ class SubstrateCallbackHandler:
             "tool_calls": tool_calls,
         }
 
+        logger.info(
+            "substrate_callback: posting %d tool call(s) for request %s to %s",
+            len(tool_calls), request_id, SUBSTRATE_CALLBACK_URL,
+        )
+
         # httpx is always available inside the LiteLLM Docker image.
         import httpx  # noqa: PLC0415  intentional lazy import
 
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.post(
-                SUBSTRATE_CALLBACK_URL,
-                json=payload,
-                headers={"Content-Type": "application/json"},
-            )
-        if resp.status_code not in (200, 204):
-            logger.warning(
-                "substrate_callback: webhook returned %s for request %s",
-                resp.status_code,
-                request_id,
-            )
-        else:
-            logger.debug(
-                "substrate_callback: posted %d tool call(s) for request %s",
-                len(tool_calls),
-                request_id,
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.post(
+                    SUBSTRATE_CALLBACK_URL,
+                    json=payload,
+                    headers={"Content-Type": "application/json"},
+                )
+            if resp.status_code not in (200, 204):
+                logger.warning(
+                    "substrate_callback: webhook returned %s for request %s",
+                    resp.status_code, request_id,
+                )
+            else:
+                logger.info(
+                    "substrate_callback: OK — posted %d tool call(s) for request %s",
+                    len(tool_calls), request_id,
+                )
+        except Exception as http_exc:
+            logger.error(
+                "substrate_callback: HTTP POST failed for request %s: %s",
+                request_id, http_exc,
             )
