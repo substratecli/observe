@@ -68,20 +68,21 @@ func (h *Handler) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 
 	// Convert db.SessionRow → JSON-friendly shape.
 	type sessionJSON struct {
-		SessionID  string   `json:"session_id"`
-		FirstTs    string   `json:"first_ts"`
-		LastTs     string   `json:"last_ts"`
-		Client     string   `json:"client"`
-		JobCount   int      `json:"job_count"`
-		TokensIn   int64    `json:"tokens_in"`
-		TokensOut  int64    `json:"tokens_out"`
-		TotalSpend float64  `json:"total_spend"`
-		DurationMs float64  `json:"duration_ms"`
-		ActiveMs   float64  `json:"active_ms"`
-		AvgTps     float64  `json:"avg_tps"`
-		ErrorCount int      `json:"error_count"`
-		ToolCalls  int      `json:"tool_calls"`
-		Models     []string `json:"models"`
+		SessionID    string   `json:"session_id"`
+		FirstTs      string   `json:"first_ts"`
+		LastTs       string   `json:"last_ts"`
+		Client       string   `json:"client"`
+		JobCount     int      `json:"job_count"`
+		TokensIn     int64    `json:"tokens_in"`
+		TokensOut    int64    `json:"tokens_out"`
+		TotalSpend   float64  `json:"total_spend"`
+		DurationMs   float64  `json:"duration_ms"`
+		ActiveMs     float64  `json:"active_ms"`
+		AvgTps       float64  `json:"avg_tps"`
+		ErrorCount   int      `json:"error_count"`
+		TimeoutCount int      `json:"timeout_count"`
+		ToolCalls    int      `json:"tool_calls"`
+		Models       []string `json:"models"`
 	}
 
 	out := make([]sessionJSON, 0, len(sessions))
@@ -95,20 +96,21 @@ func (h *Handler) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 			avgTps = float64(s.TokensOut) / (s.ActiveMs / 1000)
 		}
 		out = append(out, sessionJSON{
-			SessionID:  s.SessionID,
-			FirstTs:    s.FirstTs.Format(time.RFC3339),
-			LastTs:     s.LastTs.Format(time.RFC3339),
-			Client:     s.Client,
-			JobCount:   s.JobCount,
-			TokensIn:   s.TokensIn,
-			TokensOut:  s.TokensOut,
-			TotalSpend: s.TotalSpend,
-			DurationMs: s.DurationMs,
-			ActiveMs:   s.ActiveMs,
-			AvgTps:     avgTps,
-			ErrorCount: s.ErrorCount,
-			ToolCalls:  s.ToolCalls,
-			Models:     models,
+			SessionID:    s.SessionID,
+			FirstTs:      s.FirstTs.Format(time.RFC3339),
+			LastTs:       s.LastTs.Format(time.RFC3339),
+			Client:       s.Client,
+			JobCount:     s.JobCount,
+			TokensIn:     s.TokensIn,
+			TokensOut:    s.TokensOut,
+			TotalSpend:   s.TotalSpend,
+			DurationMs:   s.DurationMs,
+			ActiveMs:     s.ActiveMs,
+			AvgTps:       avgTps,
+			ErrorCount:   s.ErrorCount,
+			TimeoutCount: s.TimeoutCount,
+			ToolCalls:    s.ToolCalls,
+			Models:       models,
 		})
 	}
 
@@ -141,7 +143,8 @@ func (h *Handler) handleGetSessionJobs(w http.ResponseWriter, r *http.Request) {
 	// Convert db.RequestLog → camelCase JSON matching the frontend SessionJob shape.
 	type jobJSON struct {
 		ID             string          `json:"id"`
-		Ts             int64           `json:"ts"` // unix seconds
+		Turn           int             `json:"turn"` // 1-indexed turn number within this session
+		Ts             int64           `json:"ts"`   // unix seconds
 		Client         string          `json:"client"`
 		Model          string          `json:"model"`
 		Type           string          `json:"type"`
@@ -158,13 +161,14 @@ func (h *Handler) handleGetSessionJobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jobs := make([]jobJSON, 0, len(logs))
-	for _, l := range logs {
+	for i, l := range logs {
 		pm := l.PromptMessages
 		if len(pm) == 0 {
 			pm = json.RawMessage("null")
 		}
 		jobs = append(jobs, jobJSON{
 			ID:             l.ID,
+			Turn:           i + 1,
 			Ts:             l.Ts.Unix(),
 			Client:         l.Client,
 			Model:          l.Model,

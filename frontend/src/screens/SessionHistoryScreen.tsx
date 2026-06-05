@@ -307,19 +307,24 @@ function SessionList({ onOpenSession }: { onOpenSession: (s: SessionSummary) => 
     return () => clearTimeout(id);
   }, [qInput]);
 
+  // Fetch all sessions for the range — status/client filtering is client-side
+  // so counts are always consistent with visible rows (matching prototype behaviour).
   const sessions = useAsync(
     (signal) =>
       api.sessions({
         range,
-        status: fStatus !== 'all' ? fStatus : undefined,
         q: q || undefined,
-        limit: 100,
+        limit: 200,
         signal,
       }),
-    [range, fStatus, q],
+    [range, q],
   );
 
   const data = sessions.data;
+
+  // Derive a single status string per session from error/timeout counts.
+  const sessionStatus = (s: SessionSummary) =>
+    s.error_count > 0 ? 'error' : (s.timeout_count ?? 0) > 0 ? 'timeout' : 'ok';
 
   const clientList = useMemo<string[]>(() => {
     if (!data) return [];
@@ -328,15 +333,20 @@ function SessionList({ onOpenSession }: { onOpenSession: (s: SessionSummary) => 
 
   const filtered = useMemo(() => {
     if (!data) return [];
-    return fClient === 'all' ? data.sessions : data.sessions.filter((s) => s.client === fClient);
-  }, [data, fClient]);
+    return data.sessions.filter((s) => {
+      if (fStatus !== 'all' && sessionStatus(s) !== fStatus) return false;
+      if (fClient !== 'all' && s.client !== fClient) return false;
+      return true;
+    });
+  }, [data, fStatus, fClient]);
 
   const counts = useMemo(() => {
     const rows = data?.sessions ?? [];
     return {
-      all: data?.total ?? 0,
-      ok: rows.filter((s) => s.error_count === 0).length,
-      error: rows.filter((s) => s.error_count > 0).length,
+      all: rows.length,
+      ok: rows.filter((s) => sessionStatus(s) === 'ok').length,
+      error: rows.filter((s) => sessionStatus(s) === 'error').length,
+      timeout: rows.filter((s) => sessionStatus(s) === 'timeout').length,
     };
   }, [data]);
 
@@ -348,6 +358,7 @@ function SessionList({ onOpenSession }: { onOpenSession: (s: SessionSummary) => 
             { value: 'all', label: `all ${counts.all}` },
             { value: 'ok', label: `ok ${counts.ok}` },
             { value: 'error', label: `err ${counts.error}` },
+            { value: 'timeout', label: `t/o ${counts.timeout}` },
           ]}
           value={fStatus}
           onChange={setFStatus}
@@ -361,7 +372,7 @@ function SessionList({ onOpenSession }: { onOpenSession: (s: SessionSummary) => 
         <input
           value={qInput}
           onChange={(e) => setQInput(e.target.value)}
-          placeholder="filter by session id, client…"
+          placeholder="filter by id, client…"
           style={{ ...inputStyle, flex: 1, minWidth: 200 }}
         />
         <span style={{ fontFamily: FONT.mono, fontSize: 11.5, color: CC.frostDim }}>
@@ -405,7 +416,7 @@ function SessionList({ onOpenSession }: { onOpenSession: (s: SessionSummary) => 
               </thead>
               <tbody>
                 {filtered.map((s) => {
-                  const hasError = s.error_count > 0;
+                  const status = sessionStatus(s);
                   const primaryModel = (s.models ?? [])[0] ?? '';
                   const extraModels = (s.models ?? []).length > 1 ? `+${s.models.length - 1}` : '';
                   return (
@@ -428,7 +439,7 @@ function SessionList({ onOpenSession }: { onOpenSession: (s: SessionSummary) => 
                       <td style={{ ...tdMono, textAlign: 'right', color: CC.frostSoft }}>{durHuman(s.duration_ms)}</td>
                       <td style={{ ...tdMono, textAlign: 'right' }}>${s.total_spend.toFixed(2)}</td>
                       <td style={{ ...tdMono, textAlign: 'right' }}>
-                        <Status s={hasError ? 'error' : 'ok'} />
+                        <Status s={status} />
                       </td>
                     </tr>
                   );
@@ -561,7 +572,7 @@ function SessionDetail({
                   </span>
                 ))}
               </div>
-              {d.jobs.map((j, idx) => {
+              {d.jobs.map((j) => {
                 const tps = j.durationMs > 0 ? (j.tokensOut / (j.durationMs / 1000)).toFixed(1) : '—';
                 const promptSnippet = j.promptMessages && Array.isArray(j.promptMessages)
                   ? ((j.promptMessages as { role?: string; content?: string }[]).find((m) => m.role === 'user')?.content ?? '').slice(0, 60)
@@ -570,12 +581,12 @@ function SessionDetail({
                   <div
                     key={j.id}
                     className="obs-feed"
-                    onClick={() => onPickTurn(d.jobs, idx + 1)}
+                    onClick={() => onPickTurn(d.jobs, j.turn)}
                     style={{ display: 'grid', gridTemplateColumns: '52px 1.4fr 1.1fr 64px 60px 52px 80px', gap: 14, padding: '13px 24px', borderBottom: `1px solid ${CC.ruleSoft}`, alignItems: 'center', cursor: 'pointer' }}
                   >
                     <span style={{ fontFamily: FONT.mono, fontSize: 12, color: CC.frost, display: 'flex', alignItems: 'center', gap: 7 }}>
                       <span style={{ width: 6, height: 6, display: 'inline-block', background: j.status === 'ok' ? CC.green : j.status === 'timeout' ? CC.amber : CC.rust }} />
-                      {idx + 1}
+                      {j.turn}
                     </span>
                     <TraceBar ttftMs={j.ttft} durationMs={j.durationMs} maxDur={maxDur} />
                     <span style={{ fontFamily: FONT.ui, fontSize: 12.5, color: CC.frostSoft, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -635,26 +646,26 @@ function WallRibbon({
         })}
         <line x1={padL} x2={w - padR} y1={42} y2={42} stroke={CC.rule} />
         {/* turn markers */}
-        {jobs.map((j, idx) => {
+        {jobs.map((j) => {
           const offMs = j.ts * 1000 - firstTs;
           const x = X(offMs);
           const col = j.status === 'ok' ? CC.cyan : j.status === 'timeout' ? CC.amber : CC.rust;
-          const active = hi === idx + 1;
+          const active = hi === j.turn;
           const h = 8 + Math.min(26, (j.durationMs / 1000) * 4);
           return (
             <g
               key={j.id}
               style={{ cursor: 'pointer' }}
-              onMouseEnter={() => setHi(idx + 1)}
+              onMouseEnter={() => setHi(j.turn)}
               onMouseLeave={() => setHi(null)}
-              onClick={() => onPick(idx + 1)}
+              onClick={() => onPick(j.turn)}
             >
               <rect x={x - 8} y={20} width={16} height={44} fill="transparent" />
               <line x1={x} x2={x} y1={42 - h / 2} y2={42 + h / 2} stroke={col} strokeWidth={active ? 3 : 2} />
               <circle cx={x} cy={42 - h / 2} r={active ? 3.5 : 2.5} fill={CC.ink} stroke={col} strokeWidth="1.5" />
               {active && (
                 <text x={x} y={80} textAnchor="middle" fontFamily={FONT.mono} fontSize="10" fill={CC.frost}>
-                  turn {idx + 1}
+                  turn {j.turn}
                 </text>
               )}
             </g>
@@ -662,7 +673,7 @@ function WallRibbon({
         })}
       </svg>
       {hi != null && (() => {
-        const j = jobs[hi - 1];
+        const j = jobs.find((x) => x.turn === hi);
         if (!j) return null;
         const offMs = j.ts * 1000 - firstTs;
         return (
@@ -772,7 +783,7 @@ function JobTrace({
                     <span style={{ fontFamily: FONT.mono, fontSize: 10.5, color: isUser ? CC.cyan : CC.green, textTransform: 'uppercase', letterSpacing: '0.1em', paddingTop: 2, flexShrink: 0 }}>
                       {isUser ? 'user' : 'asst'}
                     </span>
-                    <p style={{ fontFamily: FONT.ui, fontSize: 14, lineHeight: 1.6, color: CC.frost, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                    <p style={{ fontFamily: FONT.ui, fontSize: 15, lineHeight: 1.6, color: CC.frost, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                       {m.content}
                     </p>
                   </div>
@@ -793,7 +804,7 @@ function JobTrace({
               <span style={{ fontFamily: FONT.mono, fontSize: 10.5, color: CC.green, textTransform: 'uppercase', letterSpacing: '0.1em', paddingTop: 2, flexShrink: 0 }}>
                 asst
               </span>
-              <p style={{ fontFamily: FONT.ui, fontSize: 14, lineHeight: 1.6, color: CC.frostSoft, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+              <p style={{ fontFamily: FONT.ui, fontSize: 15, lineHeight: 1.6, color: CC.frostSoft, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                 {job.responseText}
               </p>
             </div>
