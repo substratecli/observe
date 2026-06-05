@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"time"
 
@@ -112,6 +113,9 @@ func (h *Handler) handlePostToolEvents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON: %v", err))
 		return
 	}
+
+	log.Printf("tool-events webhook: request_id=%q model=%q tool_calls=%d",
+		evt.RequestID, evt.Model, len(evt.ToolCalls))
 
 	if evt.RequestID == "" || len(evt.ToolCalls) == 0 {
 		writeErr(w, http.StatusBadRequest, "missing request_id or tool_calls")

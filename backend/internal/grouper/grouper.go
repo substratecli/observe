@@ -17,7 +17,14 @@ import (
 const (
 	defaultGapMinutes = 30
 	maxRowsPerRun     = 5000
-	tickInterval      = 2 * time.Minute
+	tickInterval      = 30 * time.Second
+
+	// groupingDelay is how long a row must have been in the DB before it is
+	// eligible for grouping. A short buffer (1 min) ensures in-flight writes
+	// are fully committed before the grouper reads them. It does NOT need to
+	// equal the session gap — GrouperContext seeding handles continuity so rows
+	// that arrive after a gap are still correctly joined to the open session.
+	groupingDelay = 1 * time.Minute
 )
 
 // SessionGrouper periodically assigns synthetic_session_id to ungrouped rows.
@@ -73,9 +80,11 @@ type partitionState struct {
 func (g *SessionGrouper) group(ctx context.Context) {
 	gap := time.Duration(g.GapMinutes) * time.Minute
 
-	// Rows that arrived within the last gap window may still have follow-ups,
-	// so we only process rows older than cutoff to avoid splitting live sessions.
-	cutoff := time.Now().Add(-gap)
+	// Only process rows older than groupingDelay. This short buffer ensures
+	// in-flight DB writes have committed before we read them. It is NOT the
+	// session gap — GrouperContext seeding means future rows within the gap
+	// will always join an already-open session on the next tick.
+	cutoff := time.Now().Add(-groupingDelay)
 
 	// Seed open groups from the most recent already-grouped row per partition.
 	ctxRows, err := g.store.QueryGrouperContext(ctx)
