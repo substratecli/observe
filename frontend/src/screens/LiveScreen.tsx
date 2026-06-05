@@ -125,7 +125,7 @@ export default function LiveScreen() {
                 letterSpacing: '-0.01em',
               }}
             >
-              {real(headlineTps, (n) => n.toFixed(1))}
+              {real(headlineTps, (n) => n.toFixed(2))}
             </span>
             <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s</span>
           </div>

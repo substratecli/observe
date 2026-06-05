@@ -159,7 +159,7 @@ function MockModelChips({ stats, selId, setSel }: { stats: ModelStat[]; selId: s
               </span>
             </div>
             <div style={{ fontFamily: FONT.mono, fontSize: 10.5, color: CC.frostDim }}>
-              {m.tps.toFixed(0)} t/s  {m.loaded ? 'resident' : 'evicted'}
+              {m.tps.toFixed(2)} t/s  {m.loaded ? 'resident' : 'evicted'}
             </div>
           </button>
         );
@@ -182,7 +182,7 @@ function DetailGrid({ isReal, rollup, mockStat, loading }: {
       rows.push(
         { label: 'tokens', value: fmtNum(rollup.tokensIn + rollup.tokensOut) },
         { label: 'requests', value: fmtInt(rollup.requests) },
-        { label: 'throughput', value: rollup.tps.toFixed(1), unit: 't/s' },
+        { label: 'throughput', value: rollup.tps.toFixed(2), unit: 't/s' },
         { label: 'ttft p50', value: String(Math.round(rollup.ttft)), unit: 'ms' },
         { label: 'error rate', value: rollup.errRate.toFixed(2), unit: '%' },
         { label: 'consumption', value: '$' + rollup.spend.toFixed(2) },
@@ -198,7 +198,7 @@ function DetailGrid({ isReal, rollup, mockStat, loading }: {
   } else if (mockStat) {
     rows.push(
       { label: 'requests', value: fmtInt(mockStat.requests) },
-      { label: 'throughput', value: mockStat.tps.toFixed(1), unit: 't/s' },
+      { label: 'throughput', value: mockStat.tps.toFixed(2), unit: 't/s' },
       { label: 'ttft p50', value: String(Math.round(mockStat.ttft)), unit: 'ms' },
       { label: 'tokens', value: fmtNum(mockStat.tokensIn + mockStat.tokensOut) },
       { label: 'error rate', value: mockStat.errRate.toFixed(2), unit: '%' },
@@ -313,7 +313,7 @@ function CompareTableReal({ rollups, selId, setSel }: { rollups: ModelRollup[]; 
           </td>
           <td style={{ ...tdMono, textAlign: 'right' }}>{fmtInt(r.requests)}</td>
           <td style={{ ...tdMono, textAlign: 'right' }}>{fmtNum(r.tokensIn + r.tokensOut)}</td>
-          <td style={{ ...tdMono, textAlign: 'right', color: CC.green }}>{r.tps.toFixed(1)}</td>
+          <td style={{ ...tdMono, textAlign: 'right', color: CC.green }}>{r.tps.toFixed(2)}</td>
           <td style={{ ...tdMono, textAlign: 'right' }}>{Math.round(r.ttft * 1000)}</td>
           <td style={{ ...tdMono, textAlign: 'right', color: r.errRate * 100 > 1 ? CC.amber : CC.frostSoft }}>{(r.errRate * 100).toFixed(2)}</td>
           <td style={{ ...tdMono, textAlign: 'right' }}>${r.spend.toFixed(2)}</td>
@@ -339,7 +339,7 @@ function CompareTableMock({ stats, selId, setSel }: { stats: ModelStat[]; selId:
           </td>
           <td style={{ ...tdMono, textAlign: 'right' }}>{fmtInt(m.requests)}</td>
           <td style={{ ...tdMono, textAlign: 'right' }}>{fmtNum(m.tokensIn + m.tokensOut)}</td>
-          <td style={{ ...tdMono, textAlign: 'right', color: CC.green }}>{m.tps.toFixed(1)}</td>
+          <td style={{ ...tdMono, textAlign: 'right', color: CC.green }}>{m.tps.toFixed(2)}</td>
           <td style={{ ...tdMono, textAlign: 'right' }}>{Math.round(m.ttft)}</td>
           <td style={{ ...tdMono, textAlign: 'right', color: m.errRate > 1 ? CC.amber : CC.frostSoft }}>
             {m.errRate.toFixed(2)}

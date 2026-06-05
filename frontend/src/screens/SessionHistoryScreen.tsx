@@ -475,7 +475,7 @@ function SessionDetail({
     ['tokens', fmtNum(session.tokens_in + session.tokens_out)],
     ['active compute', durHuman(session.active_ms ?? 0)],
     ['wall duration', durHuman(session.duration_ms)],
-    ['avg throughput', (session.avg_tps ?? 0).toFixed(1) + ' t/s'],
+    ['avg throughput', (session.avg_tps ?? 0).toFixed(2) + ' t/s'],
     ['tool calls', String(session.tool_calls)],
     ['consumption', '$' + session.total_spend.toFixed(2)],
     ['models', String((session.models ?? []).length)],
@@ -573,7 +573,7 @@ function SessionDetail({
                 ))}
               </div>
               {d.jobs.map((j) => {
-                const tps = j.durationMs > 0 ? (j.tokensOut / (j.durationMs / 1000)).toFixed(1) : '—';
+                const tps = j.durationMs > 0 ? (j.tokensOut / (j.durationMs / 1000)).toFixed(2) : '—';
                 const promptSnippet = j.promptMessages && Array.isArray(j.promptMessages)
                   ? ((j.promptMessages as { role?: string; content?: string }[]).find((m) => m.role === 'user')?.content ?? '').slice(0, 60)
                   : '';
@@ -718,7 +718,7 @@ function JobTrace({
   if (!job) return null;
 
   const genMs = Math.max(1, job.durationMs - job.ttft);
-  const tps = job.durationMs > 0 ? (job.tokensOut / (job.durationMs / 1000)).toFixed(1) : '—';
+  const tps = job.durationMs > 0 ? (job.tokensOut / (job.durationMs / 1000)).toFixed(2) : '—';
 
   const messages = useMemo<{ role: string; content: string }[]>(() => {
     if (!job.promptMessages || !Array.isArray(job.promptMessages)) return [];

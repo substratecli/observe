@@ -196,7 +196,7 @@ export default function OverviewScreen() {
       kind: 'real',
       label: 'throughput',
       unit: 't/s',
-      value: (d) => d.tps.toFixed(0),
+      value: (d) => d.tps.toFixed(2),
       sub: (d) => `${fmtNum(d.tokensOut)} output tokens in window`,
     },
     {
@@ -297,7 +297,7 @@ export default function OverviewScreen() {
           {tps.data && (
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
               <span style={{ fontFamily: FONT.mono, fontSize: 34, fontWeight: 600, color: CC.frost }}>
-                {tps.data.avg.toFixed(0)}
+                {tps.data.avg.toFixed(2)}
               </span>
               <span style={{ fontFamily: FONT.mono, fontSize: 13, color: CC.frostFaint }}>t/s decode avg</span>
             </div>
@@ -321,7 +321,7 @@ export default function OverviewScreen() {
                 color={CC.green}
                 label="decode t/s"
                 unit=" t/s"
-                fmt={(v) => v.toFixed(1)}
+                fmt={(v) => v.toFixed(2)}
                 fmtX={fmtX}
               />
             )}
