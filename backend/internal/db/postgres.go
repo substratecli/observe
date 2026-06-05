@@ -143,6 +143,25 @@ var migrationStatements = []string{
 		key        TEXT PRIMARY KEY,
 		last_end   TIMESTAMPTZ NOT NULL
 	)`,
+	// session_id column + index for Session History feature.
+	`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='session_id') THEN
+			ALTER TABLE request_logs ADD COLUMN session_id TEXT;
+		END IF;
+	END $$`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_session_id ON request_logs (session_id) WHERE session_id IS NOT NULL`,
+	// prompt_messages JSONB — populated when STORE_PROMPTS_IN_SPEND_LOGS=true.
+	`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='prompt_messages') THEN
+			ALTER TABLE request_logs ADD COLUMN prompt_messages JSONB;
+		END IF;
+	END $$`,
+	// response_text TEXT — first choice content from the completion response.
+	`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='response_text') THEN
+			ALTER TABLE request_logs ADD COLUMN response_text TEXT;
+		END IF;
+	END $$`,
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
@@ -336,19 +355,22 @@ func (s *Store) InsertConfigChange(ctx context.Context, c ConfigChange) (ConfigC
 // endpoint and persisted so the Job History screen can be served from our own
 // database rather than hitting LiteLLM on every page load.
 type RequestLog struct {
-	ID           string
-	Ts           time.Time
-	Client       string
-	Model        string
-	CallType     string
-	TokensIn     int64
-	TokensOut    int64
-	TTFTMs       float64
-	Tools        json.RawMessage
-	ToolCallCount int
-	Status       string
-	Spend        float64
-	DurationMs   float64
+	ID             string
+	Ts             time.Time
+	Client         string
+	Model          string
+	CallType       string
+	TokensIn       int64
+	TokensOut      int64
+	TTFTMs         float64
+	Tools          json.RawMessage
+	ToolCallCount  int
+	Status         string
+	Spend          float64
+	DurationMs     float64
+	SessionID      string          // nullable — empty string when not set
+	PromptMessages json.RawMessage // nullable JSONB
+	ResponseText   string          // nullable TEXT
 }
 
 // ToolAnalyticsEntry is an aggregated tool usage entry returned by ListToolAnalytics.
@@ -395,21 +417,25 @@ func (s *Store) UpsertRequestLogs(ctx context.Context, logs []RequestLog) error 
 	batch := &pgx.Batch{}
 	const stmt = `
 		INSERT INTO request_logs
-			(id, ts, client, model, call_type, tokens_in, tokens_out, ttft_ms, tools, tool_call_count, status, spend, duration_ms)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13)
+			(id, ts, client, model, call_type, tokens_in, tokens_out, ttft_ms, tools, tool_call_count, status, spend, duration_ms, session_id, prompt_messages, response_text)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15::jsonb,$16)
 		ON CONFLICT (id) DO UPDATE SET
 			ts = EXCLUDED.ts, client = EXCLUDED.client, model = EXCLUDED.model,
 			call_type = EXCLUDED.call_type, tokens_in = EXCLUDED.tokens_in,
 			tokens_out = EXCLUDED.tokens_out, ttft_ms = EXCLUDED.ttft_ms,
 			tools = EXCLUDED.tools, tool_call_count = EXCLUDED.tool_call_count, status = EXCLUDED.status,
-			spend = EXCLUDED.spend, duration_ms = EXCLUDED.duration_ms`
+			spend = EXCLUDED.spend, duration_ms = EXCLUDED.duration_ms,
+			session_id = COALESCE(EXCLUDED.session_id, request_logs.session_id),
+			prompt_messages = COALESCE(EXCLUDED.prompt_messages, request_logs.prompt_messages),
+			response_text = COALESCE(EXCLUDED.response_text, request_logs.response_text)`
 	for _, l := range logs {
 		toolsStr := "[]"
 		if len(l.Tools) > 0 {
 			toolsStr = string(l.Tools)
 		}
 		batch.Queue(stmt, l.ID, l.Ts, l.Client, l.Model, l.CallType,
-			l.TokensIn, l.TokensOut, l.TTFTMs, toolsStr, l.ToolCallCount, l.Status, l.Spend, l.DurationMs)
+			l.TokensIn, l.TokensOut, l.TTFTMs, toolsStr, l.ToolCallCount, l.Status, l.Spend, l.DurationMs,
+			nullableString(l.SessionID), nullableJSON(l.PromptMessages), nullableString(l.ResponseText))
 	}
 	br := s.pool.SendBatch(ctx, batch)
 	defer br.Close()
@@ -469,7 +495,8 @@ func (s *Store) ListRequestLogs(ctx context.Context, f RequestLogFilter) ([]Requ
 	pagedArgs := append(append([]interface{}{}, args...), limit, f.Offset)
 	query := fmt.Sprintf(`
 		SELECT id, ts, client, model, call_type, tokens_in, tokens_out,
-		       ttft_ms, tools, tool_call_count, status, spend, duration_ms
+		       ttft_ms, tools, tool_call_count, status, spend, duration_ms,
+		       COALESCE(session_id, ''), prompt_messages, COALESCE(response_text, '')
 		FROM request_logs %s
 		ORDER BY ts DESC, id DESC
 		LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2)
@@ -484,7 +511,8 @@ func (s *Store) ListRequestLogs(ctx context.Context, f RequestLogFilter) ([]Requ
 	for rows.Next() {
 		var l RequestLog
 		if err := rows.Scan(&l.ID, &l.Ts, &l.Client, &l.Model, &l.CallType,
-			&l.TokensIn, &l.TokensOut, &l.TTFTMs, (*json.RawMessage)(&l.Tools), &l.ToolCallCount, &l.Status, &l.Spend, &l.DurationMs); err != nil {
+			&l.TokensIn, &l.TokensOut, &l.TTFTMs, (*json.RawMessage)(&l.Tools), &l.ToolCallCount, &l.Status, &l.Spend, &l.DurationMs,
+			&l.SessionID, (*json.RawMessage)(&l.PromptMessages), &l.ResponseText); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, l)
@@ -699,6 +727,176 @@ func (s *Store) UpsertToolData(ctx context.Context, reqID, model string, ts time
 		return fmt.Errorf("UpsertToolData: %w", err)
 	}
 	return nil
+}
+
+// ---- session history -------------------------------------------------------
+
+// SessionRow is a per-session aggregation returned by ListSessions.
+type SessionRow struct {
+	SessionID  string
+	FirstTs    time.Time
+	LastTs     time.Time
+	Client     string
+	JobCount   int
+	TokensIn   int64
+	TokensOut  int64
+	TotalSpend float64
+	DurationMs float64
+	ErrorCount int
+	ToolCalls  int
+	Models     []string // distinct models used in this session
+}
+
+// SessionFilter narrows ListSessions. Zero-value fields are ignored; a
+// non-positive Limit defaults to 50.
+type SessionFilter struct {
+	Limit  int
+	Offset int
+	Client string
+	Model  string
+	Start  *time.Time
+	End    *time.Time
+	Q      string // case-insensitive search over session_id/client
+}
+
+// ListSessions returns paginated session-level aggregations from request_logs.
+// Only rows with a non-empty session_id are included.
+func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]SessionRow, int, error) {
+	if !s.Enabled() {
+		return nil, 0, ErrUnavailable
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+
+	conds := []string{"session_id IS NOT NULL", "session_id != ''"}
+	args := make([]interface{}, 0, 6)
+	add := func(cond string, val interface{}) {
+		args = append(args, val)
+		conds = append(conds, fmt.Sprintf(cond, len(args)))
+	}
+	if f.Client != "" {
+		add("client = $%d", f.Client)
+	}
+	if f.Model != "" {
+		add("model = $%d", f.Model)
+	}
+	if f.Start != nil {
+		add("ts >= $%d", *f.Start)
+	}
+	if f.End != nil {
+		add("ts < $%d", *f.End)
+	}
+	if q := strings.TrimSpace(f.Q); q != "" {
+		args = append(args, "%"+strings.ToLower(q)+"%")
+		n := len(args)
+		conds = append(conds, fmt.Sprintf(
+			"(lower(session_id) LIKE $%d OR lower(client) LIKE $%d)", n, n))
+	}
+	where := "WHERE " + strings.Join(conds, " AND ")
+
+	var total int
+	if err := s.pool.QueryRow(ctx,
+		"SELECT COUNT(DISTINCT session_id) FROM request_logs "+where, args...,
+	).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	pagedArgs := append(append([]interface{}{}, args...), limit, f.Offset)
+	query := fmt.Sprintf(`
+		SELECT
+			session_id,
+			MIN(ts) AS first_ts,
+			MAX(ts) AS last_ts,
+			MAX(client) AS client,
+			COUNT(*) AS job_count,
+			COALESCE(SUM(tokens_in),  0)::bigint AS tokens_in,
+			COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
+			COALESCE(SUM(spend),      0)         AS total_spend,
+			EXTRACT(EPOCH FROM (MAX(ts) - MIN(ts))) * 1000 AS duration_ms,
+			COUNT(*) FILTER (WHERE status = 'error') AS error_count,
+			COALESCE(SUM(tool_call_count), 0) AS tool_calls,
+			array_agg(DISTINCT model ORDER BY model) FILTER (WHERE model != '') AS models
+		FROM request_logs
+		%s
+		GROUP BY session_id
+		ORDER BY first_ts DESC
+		LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2)
+
+	rows, err := s.pool.Query(ctx, query, pagedArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]SessionRow, 0, limit)
+	for rows.Next() {
+		var sr SessionRow
+		var models []string
+		if err := rows.Scan(
+			&sr.SessionID, &sr.FirstTs, &sr.LastTs, &sr.Client,
+			&sr.JobCount, &sr.TokensIn, &sr.TokensOut, &sr.TotalSpend,
+			&sr.DurationMs, &sr.ErrorCount, &sr.ToolCalls, &models,
+		); err != nil {
+			return nil, 0, err
+		}
+		if models == nil {
+			models = []string{}
+		}
+		sr.Models = models
+		out = append(out, sr)
+	}
+	return out, total, rows.Err()
+}
+
+// GetSessionJobs returns all request logs for a single session ordered by ts ASC.
+func (s *Store) GetSessionJobs(ctx context.Context, sessionID string) ([]RequestLog, error) {
+	if !s.Enabled() {
+		return nil, ErrUnavailable
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, ts, client, model, call_type, tokens_in, tokens_out,
+		       ttft_ms, tools, tool_call_count, status, spend, duration_ms,
+		       COALESCE(session_id, ''), prompt_messages, COALESCE(response_text, '')
+		FROM request_logs
+		WHERE session_id = $1
+		ORDER BY ts ASC, id ASC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]RequestLog, 0)
+	for rows.Next() {
+		var l RequestLog
+		if err := rows.Scan(
+			&l.ID, &l.Ts, &l.Client, &l.Model, &l.CallType,
+			&l.TokensIn, &l.TokensOut, &l.TTFTMs, (*json.RawMessage)(&l.Tools), &l.ToolCallCount,
+			&l.Status, &l.Spend, &l.DurationMs,
+			&l.SessionID, (*json.RawMessage)(&l.PromptMessages), &l.ResponseText,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// ---- nullable helpers -------------------------------------------------------
+
+func nullableString(s string) interface{} {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func nullableJSON(raw json.RawMessage) interface{} {
+	if len(raw) == 0 {
+		return nil
+	}
+	return string(raw)
 }
 
 // ---- litellm_poll_state helpers -------------------------------------------

@@ -172,6 +172,51 @@ export interface RequestPage {
   total: number;
 }
 
+// ---- Session history (GET /sessions, GET /sessions/{id}/jobs) -------------
+
+export interface SessionSummary {
+  session_id: string;
+  first_ts: string;   // ISO timestamp
+  last_ts: string;    // ISO timestamp
+  client: string;
+  job_count: number;
+  tokens_in: number;
+  tokens_out: number;
+  total_spend: number;
+  duration_ms: number;
+  error_count: number;
+  tool_calls: number;
+  models: string[];
+}
+
+export interface SessionListResponse {
+  sessions: SessionSummary[];
+  total: number;
+}
+
+export interface SessionJob {
+  id: string;
+  ts: number;         // unix seconds
+  client: string;
+  model: string;
+  type: string;
+  tokensIn: number;
+  tokensOut: number;
+  ttft: number;       // ms
+  tools: number;
+  status: 'ok' | 'error' | 'timeout';
+  spend: number;
+  durationMs: number;
+  sessionId: string;
+  promptMessages: unknown[] | null;
+  responseText: string;
+}
+
+export interface SessionJobsResponse {
+  session_id: string;
+  jobs: SessionJob[];
+}
+
 // ---- Tool usage analytics (Phase 5) ---------------------------------------
 
 export interface ToolAnalyticsEntry {
@@ -340,6 +385,40 @@ export const api = {
   tools(range: RangeKey, opts?: { nowMs?: number; signal?: AbortSignal }): Promise<ToolAnalyticsResponse> {
    const win = rangeToWindow(range, opts?.nowMs);
    return getJSON<ToolAnalyticsResponse>(`/tools?from=${new Date(win.start * 1000).toISOString()}&to=${new Date(win.end * 1000).toISOString()}`, opts?.signal);
+  },
+
+  // ---- Session history ------------------------------------------------------
+
+  /** Paginated session list with KPI rollups per session. */
+  sessions(params: {
+    limit?: number;
+    offset?: number;
+    client?: string;
+    model?: string;
+    status?: string;
+    q?: string;
+    range?: RangeKey;
+    nowMs?: number;
+    signal?: AbortSignal;
+  }): Promise<SessionListResponse> {
+    const sp = new URLSearchParams();
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.offset !== undefined) sp.set('offset', String(params.offset));
+    if (params.client) sp.set('client', params.client);
+    if (params.model) sp.set('model', params.model);
+    if (params.status) sp.set('status', params.status);
+    if (params.q) sp.set('q', params.q);
+    if (params.range) {
+      const win = rangeToWindow(params.range, params.nowMs);
+      sp.set('start', String(win.start));
+      sp.set('end', String(win.end));
+    }
+    return getJSON<SessionListResponse>(`/sessions?${sp.toString()}`, params.signal);
+  },
+
+  /** All jobs for one session, ordered by ts ASC. */
+  sessionJobs(sessionId: string, signal?: AbortSignal): Promise<SessionJobsResponse> {
+    return getJSON<SessionJobsResponse>(`/sessions/${encodeURIComponent(sessionId)}/jobs`, signal);
   },
 
   // ---- Config persistence ---------------------------------------------------

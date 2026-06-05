@@ -3,16 +3,17 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import Sidebar, { type RouteId } from '../Sidebar';
 
 describe('Sidebar', () => {
-  it('renders all seven nav items', () => {
+  it('renders all eight nav items', () => {
     render(<Sidebar route="overview" onNav={() => {}} />);
     for (const label of [
       'Overview',
-      'Live stream',
+      'Live Stream',
       'Models',
-      'Job history',
-      'Tool usage',
-      'Costs & consumption',
-      'Config & changes',
+      'Session History',
+      'Job History',
+      'Tool Usage',
+      'Costs & Consumption',
+      'Config & Changes',
     ]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }

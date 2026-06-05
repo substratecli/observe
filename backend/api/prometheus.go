@@ -99,6 +99,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/tools", h.handleGetTools)
 	mux.HandleFunc("POST /api/litellm/callback/tool-events", h.handlePostToolEvents)
 
+	// Session history
+	mux.HandleFunc("GET /api/sessions", h.handleGetSessions)
+	mux.HandleFunc("GET /api/sessions/{id}/jobs", h.handleGetSessionJobs)
+
 	// PostgreSQL-backed config persistence (tolerant of a nil/disabled store).
 	h.registerConfigRoutes(mux)
 }
