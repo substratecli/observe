@@ -75,6 +75,7 @@ export interface Summary {
   errRate: number; // fraction 0..1
   ttft: number; // mean seconds
   spend: number; // USD
+  toolCalls?: number; // only present when backed by PostgreSQL
 }
 
 export interface HistogramBucket {
@@ -114,6 +115,7 @@ export interface ModelRollup {
 export interface ModelTimeseriesPoint {
   t: number;        // unix seconds (bucket start)
   requests: number;
+  tokensIn: number;
   tokensOut: number;
 }
 

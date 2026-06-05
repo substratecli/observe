@@ -62,11 +62,12 @@ func (h *Handler) handleModelsTimeseries(w http.ResponseWriter, r *http.Request)
 	type point struct {
 		T         int64 `json:"t"`
 		Requests  int64 `json:"requests"`
+		TokensIn  int64 `json:"tokensIn"`
 		TokensOut int64 `json:"tokensOut"`
 	}
 	out := make([]point, len(pts))
 	for i, p := range pts {
-		out[i] = point{T: p.T, Requests: p.Requests, TokensOut: p.TokensOut}
+		out[i] = point{T: p.T, Requests: p.Requests, TokensIn: p.TokensIn, TokensOut: p.TokensOut}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

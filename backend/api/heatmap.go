@@ -8,8 +8,7 @@ import (
 )
 
 // handleHeatmap returns a 7x24 grid (day-of-week x hour, UTC) of request volume
-// over [start,end]. We range-query the request rate at hourly resolution and
-// approximate per-cell counts as rate * step seconds.
+// over [start,end]. PostgreSQL-primary when store is available; Prometheus fallback.
 func (h *Handler) handleHeatmap(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	start, end := q.Get("start"), q.Get("end")
@@ -17,14 +16,40 @@ func (h *Handler) handleHeatmap(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "start and end (unix seconds) are required")
 		return
 	}
-	if _, err := strconv.ParseFloat(start, 64); err != nil {
+	startF, err1 := strconv.ParseFloat(start, 64)
+	endF, err2 := strconv.ParseFloat(end, 64)
+	if err1 != nil {
 		writeErr(w, http.StatusBadRequest, "start must be unix seconds")
 		return
 	}
-	if _, err := strconv.ParseFloat(end, 64); err != nil {
+	if err2 != nil {
 		writeErr(w, http.StatusBadRequest, "end must be unix seconds")
 		return
 	}
+	if endF <= startF {
+		writeErr(w, http.StatusBadRequest, "end must be greater than start")
+		return
+	}
+
+	// ---- PostgreSQL path (preferred) ----------------------------------------
+	if h.store != nil && h.store.Enabled() {
+		startT := time.Unix(int64(startF), 0).UTC()
+		endT := time.Unix(int64(endF), 0).UTC()
+		grid, err := h.store.ListHeatmap(r.Context(), startT, endT)
+		if err == nil {
+			out := make([][]float64, 7)
+			for d := 0; d < 7; d++ {
+				row := make([]float64, 24)
+				copy(row, grid[d][:])
+				out[d] = row
+			}
+			writeJSON(w, http.StatusOK, map[string][][]float64{"grid": out})
+			return
+		}
+		// Fall through to Prometheus on DB error.
+	}
+
+	// ---- Prometheus fallback -------------------------------------------------
 	step := q.Get("step")
 	if step == "" {
 		step = "3600" // hourly buckets
@@ -62,14 +87,11 @@ func (h *Handler) handleHeatmap(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			t := time.Unix(int64(tsF), 0).UTC()
-			// Frontend labels rows Mon..Sun, but Go's Weekday() is Sunday=0;
-			// shift so Monday maps to row 0.
 			day := (int(t.Weekday()) + 6) % 7
-			grid[day][t.Hour()] += v * stepF // rate -> approx count
+			grid[day][t.Hour()] += v * stepF
 		}
 	}
 
-	// Convert fixed arrays to slices so JSON is always [[...],...] (never null).
 	out := make([][]float64, 7)
 	for d := 0; d < 7; d++ {
 		row := make([]float64, 24)
@@ -78,3 +100,4 @@ func (h *Handler) handleHeatmap(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string][][]float64{"grid": out})
 }
+

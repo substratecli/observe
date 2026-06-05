@@ -396,7 +396,7 @@ func (s *Store) UpsertRequestLogs(ctx context.Context, logs []RequestLog) error 
 	const stmt = `
 		INSERT INTO request_logs
 			(id, ts, client, model, call_type, tokens_in, tokens_out, ttft_ms, tools, tool_call_count, status, spend, duration_ms)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13)
 		ON CONFLICT (id) DO UPDATE SET
 			ts = EXCLUDED.ts, client = EXCLUDED.client, model = EXCLUDED.model,
 			call_type = EXCLUDED.call_type, tokens_in = EXCLUDED.tokens_in,
@@ -404,8 +404,12 @@ func (s *Store) UpsertRequestLogs(ctx context.Context, logs []RequestLog) error 
 			tools = EXCLUDED.tools, tool_call_count = EXCLUDED.tool_call_count, status = EXCLUDED.status,
 			spend = EXCLUDED.spend, duration_ms = EXCLUDED.duration_ms`
 	for _, l := range logs {
+		toolsStr := "[]"
+		if len(l.Tools) > 0 {
+			toolsStr = string(l.Tools)
+		}
 		batch.Queue(stmt, l.ID, l.Ts, l.Client, l.Model, l.CallType,
-			l.TokensIn, l.TokensOut, l.TTFTMs, string(l.Tools), l.ToolCallCount, l.Status, l.Spend, l.DurationMs)
+			l.TokensIn, l.TokensOut, l.TTFTMs, toolsStr, l.ToolCallCount, l.Status, l.Spend, l.DurationMs)
 	}
 	br := s.pool.SendBatch(ctx, batch)
 	defer br.Close()
@@ -712,7 +716,7 @@ func (s *Store) GetPollCursor(ctx context.Context) (time.Time, error) {
 		`SELECT last_end FROM litellm_poll_state WHERE key = $1`, pollStateKey,
 	).Scan(&t)
 	if err != nil {
-		if err.Error() == "no rows in result set" {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return time.Time{}, nil
 		}
 		return time.Time{}, err
@@ -802,6 +806,7 @@ func (s *Store) ListModelRollup(ctx context.Context, start, end time.Time) ([]Mo
 type TimeseriesPoint struct {
 	T         int64 // unix seconds (bucket start)
 	Requests  int64
+	TokensIn  int64
 	TokensOut int64
 }
 
@@ -836,12 +841,13 @@ func (s *Store) ListModelTimeseries(ctx context.Context, model string, start, en
 				SELECT
 					(floor(extract(epoch from ts) / $3) * $3)::bigint AS bucket_epoch,
 					COUNT(*)::bigint AS requests,
+					COALESCE(SUM(tokens_in),  0)::bigint AS tokens_in,
 					COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out
 				FROM request_logs, params
 				WHERE ts >= t_start AND ts < t_end
 				GROUP BY 1
 			)
-			SELECT b.bucket_epoch, COALESCE(a.requests, 0), COALESCE(a.tokens_out, 0)
+			SELECT b.bucket_epoch, COALESCE(a.requests, 0), COALESCE(a.tokens_in, 0), COALESCE(a.tokens_out, 0)
 			FROM buckets b LEFT JOIN agg a USING (bucket_epoch)
 			ORDER BY b.bucket_epoch`
 		args = []any{start, end, step}
@@ -861,12 +867,13 @@ func (s *Store) ListModelTimeseries(ctx context.Context, model string, start, en
 				SELECT
 					(floor(extract(epoch from ts) / $3) * $3)::bigint AS bucket_epoch,
 					COUNT(*)::bigint AS requests,
+					COALESCE(SUM(tokens_in),  0)::bigint AS tokens_in,
 					COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out
 				FROM request_logs, params
 				WHERE ts >= t_start AND ts < t_end AND model = $4
 				GROUP BY 1
 			)
-			SELECT b.bucket_epoch, COALESCE(a.requests, 0), COALESCE(a.tokens_out, 0)
+			SELECT b.bucket_epoch, COALESCE(a.requests, 0), COALESCE(a.tokens_in, 0), COALESCE(a.tokens_out, 0)
 			FROM buckets b LEFT JOIN agg a USING (bucket_epoch)
 			ORDER BY b.bucket_epoch`
 		args = []any{start, end, step, model}
@@ -881,7 +888,7 @@ func (s *Store) ListModelTimeseries(ctx context.Context, model string, start, en
 	var out []TimeseriesPoint
 	for rows.Next() {
 		var p TimeseriesPoint
-		if err := rows.Scan(&p.T, &p.Requests, &p.TokensOut); err != nil {
+		if err := rows.Scan(&p.T, &p.Requests, &p.TokensIn, &p.TokensOut); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -995,4 +1002,204 @@ func (s *Store) ListCostSummary(ctx context.Context, start, end time.Time) (Cost
 		out.TimeSeries = append(out.TimeSeries, p)
 	}
 	return out, tsrows.Err()
+}
+
+// ---- analytics: summary, heatmap, histogram, TPS series -------------------
+
+// SummaryRow is the windowed KPI rollup computed from request_logs.
+type SummaryRow struct {
+	TokensIn     int64
+	TokensOut    int64
+	Requests     int64
+	Errors       int64
+	AvgTTFTMs    float64 // filtered average, 0 when no data
+	Spend        float64
+	ToolCalls    int64
+	LatencySumMs float64 // SUM(duration_ms) for TPS computation
+	TTFTSumMs    float64 // SUM(ttft_ms) FILTER (WHERE ttft_ms > 0) for TPS
+}
+
+// ListSummary returns windowed KPI rollups from request_logs for [start, end].
+func (s *Store) ListSummary(ctx context.Context, start, end time.Time) (SummaryRow, error) {
+	if !s.Enabled() {
+		return SummaryRow{}, ErrUnavailable
+	}
+	var r SummaryRow
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE(SUM(tokens_in),  0)::bigint,
+			COALESCE(SUM(tokens_out), 0)::bigint,
+			COUNT(*)::bigint,
+			COUNT(*) FILTER (WHERE status = 'error')::bigint,
+			COALESCE(AVG(ttft_ms) FILTER (WHERE ttft_ms > 0), 0.0),
+			COALESCE(SUM(spend), 0.0),
+			COALESCE(SUM(tool_call_count), 0)::bigint,
+			COALESCE(SUM(duration_ms), 0.0),
+			COALESCE(SUM(ttft_ms) FILTER (WHERE ttft_ms > 0), 0.0)
+		FROM request_logs
+		WHERE ts >= $1 AND ts < $2`, start, end).Scan(
+		&r.TokensIn, &r.TokensOut, &r.Requests, &r.Errors,
+		&r.AvgTTFTMs, &r.Spend, &r.ToolCalls,
+		&r.LatencySumMs, &r.TTFTSumMs,
+	)
+	return r, err
+}
+
+// ListHeatmap returns a 7×24 grid (day-of-week × hour, UTC) of request counts
+// over [start, end]. Day 0 = Monday, day 6 = Sunday (matching the frontend).
+func (s *Store) ListHeatmap(ctx context.Context, start, end time.Time) ([7][24]float64, error) {
+	var grid [7][24]float64
+	if !s.Enabled() {
+		return grid, ErrUnavailable
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			((EXTRACT(DOW FROM ts)::int + 6) % 7) AS day,
+			EXTRACT(HOUR FROM ts)::int             AS hour,
+			COUNT(*)::float8                       AS cnt
+		FROM request_logs
+		WHERE ts >= $1 AND ts < $2
+		GROUP BY day, hour`, start, end)
+	if err != nil {
+		return grid, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var day, hour int
+		var cnt float64
+		if err := rows.Scan(&day, &hour, &cnt); err != nil {
+			return grid, err
+		}
+		if day >= 0 && day < 7 && hour >= 0 && hour < 24 {
+			grid[day][hour] = cnt
+		}
+	}
+	return grid, rows.Err()
+}
+
+// TTFTBucket is one bar of the TTFT histogram (Lo/Hi in seconds; Hi nil = +Inf).
+type TTFTBucket struct {
+	Lo    float64
+	Hi    *float64
+	Count int64
+}
+
+// ListTTFTHistogram returns a TTFT distribution histogram from request_logs.
+// Only rows with ttft_ms > 0 are counted. Fixed boundaries (ms):
+// 0, 50, 100, 250, 500, 1000, 2500, 5000, 10000, +Inf.
+// Returned Lo/Hi are in seconds to match the Prometheus histogram wire format.
+func (s *Store) ListTTFTHistogram(ctx context.Context, start, end time.Time) ([]TTFTBucket, error) {
+	if !s.Enabled() {
+		return nil, ErrUnavailable
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT b.lo_ms, b.hi_ms, COUNT(r.id) AS cnt
+		FROM (VALUES
+			(0::float8,      50::float8),
+			(50::float8,    100::float8),
+			(100::float8,   250::float8),
+			(250::float8,   500::float8),
+			(500::float8,  1000::float8),
+			(1000::float8, 2500::float8),
+			(2500::float8, 5000::float8),
+			(5000::float8, 10000::float8),
+			(10000::float8, NULL::float8)
+		) AS b(lo_ms, hi_ms)
+		LEFT JOIN request_logs r ON (
+			r.ttft_ms > 0
+			AND r.ts >= $1 AND r.ts < $2
+			AND r.ttft_ms >= b.lo_ms
+			AND (b.hi_ms IS NULL OR r.ttft_ms < b.hi_ms)
+		)
+		GROUP BY b.lo_ms, b.hi_ms
+		ORDER BY b.lo_ms`, start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []TTFTBucket
+	for rows.Next() {
+		var loMs float64
+		var hiMs *float64
+		var cnt int64
+		if err := rows.Scan(&loMs, &hiMs, &cnt); err != nil {
+			return nil, err
+		}
+		lo := loMs / 1000.0
+		var hi *float64
+		if hiMs != nil {
+			v := *hiMs / 1000.0
+			hi = &v
+		}
+		out = append(out, TTFTBucket{Lo: lo, Hi: hi, Count: cnt})
+	}
+	return out, rows.Err()
+}
+
+// TPSBucketRow is a raw per-bucket row returned by ListTPSSeries.
+// The caller (handleTPS) applies decodeRate to compute tokens/sec per bucket.
+type TPSBucketRow struct {
+	T         int64   // unix seconds (bucket start)
+	TokensOut int64
+	Requests  int64
+	LatencyMs float64 // SUM(duration_ms) for this bucket
+	TTFTMs    float64 // SUM(ttft_ms) FILTER (WHERE ttft_ms > 0) for this bucket
+}
+
+// ListTPSSeries returns per-bucket raw token/latency sums over [start, end)
+// at stepSec resolution, with empty buckets filled to zero via generate_series.
+func (s *Store) ListTPSSeries(ctx context.Context, start, end time.Time, stepSec int) ([]TPSBucketRow, error) {
+	if !s.Enabled() {
+		return nil, ErrUnavailable
+	}
+	if stepSec <= 0 {
+		stepSec = 60
+	}
+	step := int64(stepSec)
+
+	rows, err := s.pool.Query(ctx, `
+		WITH params AS (
+			SELECT $1::timestamptz AS t_start, $2::timestamptz AS t_end, $3::bigint AS step_sec
+		),
+		buckets AS (
+			SELECT generate_series(
+				(floor(extract(epoch from t_start) / step_sec) * step_sec)::bigint,
+				(floor(extract(epoch from t_end)   / step_sec) * step_sec)::bigint,
+				step_sec
+			) AS bucket_epoch FROM params
+		),
+		agg AS (
+			SELECT
+				(floor(extract(epoch from ts) / $3) * $3)::bigint AS bucket_epoch,
+				COALESCE(SUM(tokens_out), 0)::bigint              AS tokens_out,
+				COUNT(*)::bigint                                   AS requests,
+				COALESCE(SUM(duration_ms), 0.0)                   AS latency_sum_ms,
+				COALESCE(SUM(ttft_ms) FILTER (WHERE ttft_ms > 0), 0.0) AS ttft_sum_ms
+			FROM request_logs, params
+			WHERE ts >= t_start AND ts < t_end
+			GROUP BY 1
+		)
+		SELECT b.bucket_epoch,
+		       COALESCE(a.tokens_out,     0),
+		       COALESCE(a.requests,       0),
+		       COALESCE(a.latency_sum_ms, 0),
+		       COALESCE(a.ttft_sum_ms,    0)
+		FROM buckets b LEFT JOIN agg a USING (bucket_epoch)
+		ORDER BY b.bucket_epoch`,
+		start, end, step)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []TPSBucketRow
+	for rows.Next() {
+		var r TPSBucketRow
+		if err := rows.Scan(&r.T, &r.TokensOut, &r.Requests, &r.LatencyMs, &r.TTFTMs); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

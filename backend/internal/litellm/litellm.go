@@ -154,7 +154,9 @@ func ToRequestLog(s SpendLog) (db.RequestLog, bool) {
 	client := firstNonEmpty(s.EndUser, s.User, s.APIKey)
 
 	// Extract tool call metadata from LiteLLM tool_calls field.
-	var toolsJSON json.RawMessage
+	// Default to an empty JSON array so the DB column is never passed an empty
+	// string (nil json.RawMessage → '' → invalid JSON in PostgreSQL).
+	toolsJSON := json.RawMessage("[]")
 	var toolCallCount int
 	if len(s.ToolCalls) > 0 {
 		toolCallCount, toolsJSON = extractToolMetadata(s.ToolCalls)

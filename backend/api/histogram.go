@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"time"
 )
 
 // histBucket is one bar of a histogram distribution. Hi is nil for the +Inf bucket.
@@ -43,6 +44,23 @@ func (h *Handler) handleHistogram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ---- PostgreSQL path for ttft (preferred when store is available) --------
+	if q.Get("metric") == "ttft" && h.store != nil && h.store.Enabled() {
+		startT := time.Unix(int64(startF), 0).UTC()
+		endT := time.Unix(int64(endF), 0).UTC()
+		buckets, err := h.store.ListTTFTHistogram(r.Context(), startT, endT)
+		if err == nil {
+			out := make([]histBucket, len(buckets))
+			for i, b := range buckets {
+				out[i] = histBucket{Lo: b.Lo, Hi: b.Hi, Count: float64(b.Count)}
+			}
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		// Fall through to Prometheus on DB error.
+	}
+
+	// ---- Prometheus path ----------------------------------------------------
 	win := strconv.FormatInt(int64(endF-startF), 10) + "s"
 	bucketSel := selector(def.prom+"_bucket", sel)
 	query := fmt.Sprintf("sum by (le) (increase(%s[%s]))", bucketSel, win)

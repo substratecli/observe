@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 // summaryResponse is the KPI rollup returned by GET /api/summary.
@@ -12,25 +13,17 @@ type summaryResponse struct {
 	TokensOut   float64 `json:"tokensOut"`
 	TokensTotal float64 `json:"tokensTotal"`
 	Requests    float64 `json:"requests"`
-	ErrRate     float64 `json:"errRate"` // fraction 0..1 (failed / total)
-	TTFT        float64 `json:"ttft"`    // mean time-to-first-token, seconds
-	Spend       float64 `json:"spend"`   // USD
-	TPS         float64 `json:"tps"`     // output tokens per second over the selected window
+	ErrRate     float64 `json:"errRate"`  // fraction 0..1 (failed / total)
+	TTFT        float64 `json:"ttft"`     // mean time-to-first-token, seconds
+	Spend       float64 `json:"spend"`    // USD
+	TPS         float64 `json:"tps"`      // output tokens per second over the selected window
+	ToolCalls   *int64  `json:"toolCalls,omitempty"` // nil when Prometheus-only path
 }
 
 // handleSummary computes KPI rollups over the [start,end] window.
-//
-// Approximation notes:
-//   - Counter totals use increase(metric[<window>s]) evaluated at `end`. This is a
-//     single instant query rather than integrating the range, which is the standard
-//     pragmatic way to get a windowed total and is accurate to Prometheus extrapolation.
-//   - errRate = failed / total (0 when there is no traffic).
-//   - TTFT is the mean over the window: increase(sum) / increase(count).
-//   - TPS (decode speed) = output tokens / time spent decoding, where decode
-//     time = total request latency − time-to-first-token. This isolates the
-//     token-generation phase (excluding prompt processing + queueing) so the
-//     figure matches the model server's reported decode rate (e.g. LM Studio's
-//     `tg` n_decoded/eval_time, typically 80–100 t/s).
+// When the PostgreSQL store is available it queries request_logs directly,
+// which gives accurate per-request totals and the tool_call_count field.
+// When the store is unavailable it falls back to Prometheus instant queries.
 func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	start, end := q.Get("start"), q.Get("end")
@@ -44,11 +37,40 @@ func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "start/end must be unix seconds with end > start")
 		return
 	}
+
+	// ---- PostgreSQL path (preferred) ----------------------------------------
+	if h.store != nil && h.store.Enabled() {
+		startT := time.Unix(int64(startF), 0).UTC()
+		endT := time.Unix(int64(endF), 0).UTC()
+		row, err := h.store.ListSummary(r.Context(), startT, endT)
+		if err == nil {
+			errRate := 0.0
+			if row.Requests > 0 {
+				errRate = float64(row.Errors) / float64(row.Requests)
+			}
+			tps := decodeRate(float64(row.TokensOut), float64(row.Requests),
+				row.LatencySumMs/1000.0, row.TTFTSumMs/1000.0)
+			tc := row.ToolCalls
+			writeJSON(w, http.StatusOK, summaryResponse{
+				TokensIn:    float64(row.TokensIn),
+				TokensOut:   float64(row.TokensOut),
+				TokensTotal: float64(row.TokensIn + row.TokensOut),
+				Requests:    float64(row.Requests),
+				ErrRate:     errRate,
+				TTFT:        row.AvgTTFTMs / 1000.0,
+				Spend:       row.Spend,
+				TPS:         tps,
+				ToolCalls:   &tc,
+			})
+			return
+		}
+		// Fall through to Prometheus on DB error.
+	}
+
+	// ---- Prometheus fallback -------------------------------------------------
 	win := strconv.FormatInt(int64(endF-startF), 10) + "s"
 	ctx := r.Context()
 
-	// scalar evaluates a single instant query, treating errors as 0 (pragmatic:
-	// a missing series simply means no data for that KPI in the window).
 	scalar := func(query string) float64 {
 		v, err := h.prom.instantScalar(ctx, query, end)
 		if err != nil {
@@ -73,13 +95,6 @@ func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
 		errRate = failed / requests
 	}
 
-	// Decode speed (tokens/sec): output tokens divided by the time the model
-	// actually spent generating them. We approximate decode time as
-	// (total request latency − time-to-first-token): total latency includes
-	// prompt processing + queueing, and TTFT captures everything up to the first
-	// generated token, so the difference isolates the decode phase. This matches
-	// the model server's reported decode rate (LM Studio `tg`, ~80–100 t/s).
-	// Falls back to total latency when TTFT is unavailable, and to 0 with no data.
 	tps := decodeTPS(scalar, win, tokensOut)
 
 	writeJSON(w, http.StatusOK, summaryResponse{
@@ -91,5 +106,6 @@ func (h *Handler) handleSummary(w http.ResponseWriter, r *http.Request) {
 		TTFT:        ttft,
 		Spend:       spend,
 		TPS:         tps,
+		// ToolCalls omitted (nil) on Prometheus path — no per-request data
 	})
 }
