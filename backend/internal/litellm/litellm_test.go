@@ -51,8 +51,61 @@ func TestToRequestLogNoID(t *testing.T) {
 	}
 }
 
+// TestToRequestLogCallTypeFilter verifies non-completion call types are skipped.
+func TestToRequestLogCallTypeFilter(t *testing.T) {
+	skipped := []string{"embedding", "aembedding", "image_generation", "transcription"}
+	for _, ct := range skipped {
+		s := SpendLog{
+			RequestID:        "r",
+			CallType:         ct,
+			PromptTokens:     "100",
+			CompletionTokens: "50",
+		}
+		if _, ok := ToRequestLog(s); ok {
+			t.Errorf("call_type=%q should be skipped", ct)
+		}
+	}
+	// Empty call_type should pass through
+	s := SpendLog{
+		RequestID:        "r",
+		PromptTokens:     "100",
+		CompletionTokens: "50",
+	}
+	if _, ok := ToRequestLog(s); !ok {
+		t.Error("empty call_type should not be filtered")
+	}
+}
+
+// TestToRequestLogZeroTokenFilter verifies that zero-token placeholder entries are skipped.
+func TestToRequestLogZeroTokenFilter(t *testing.T) {
+	s := SpendLog{
+		RequestID:        "r",
+		CallType:         "acompletion",
+		PromptTokens:     "0",
+		CompletionTokens: "0",
+	}
+	if _, ok := ToRequestLog(s); ok {
+		t.Error("zero-token entry should be skipped (pre-call placeholder)")
+	}
+	// One non-zero is enough to pass
+	s.PromptTokens = "1"
+	if _, ok := ToRequestLog(s); !ok {
+		t.Error("non-zero prompt tokens should not be filtered")
+	}
+}
+
 func TestToRequestLogStatusAndClientFallback(t *testing.T) {
-	rl, _ := ToRequestLog(SpendLog{RequestID: "r", APIKey: "sk-key", Status: "failure"})
+	rl, ok := ToRequestLog(SpendLog{
+		RequestID:        "r",
+		CallType:         "acompletion",
+		APIKey:           "sk-key",
+		Status:           "failure",
+		PromptTokens:     "100",
+		CompletionTokens: "50",
+	})
+	if !ok {
+		t.Fatal("expected ok=true")
+	}
 	if rl.Status != "error" {
 		t.Errorf("status = %q, want error", rl.Status)
 	}
@@ -196,11 +249,14 @@ func TestExtractToolMetadataEmpty(t *testing.T) {
 // tools JSONB.
 func TestToRequestLogWithToolCalls(t *testing.T) {
 	s := SpendLog{
-		RequestID: "req-tools",
-		Model:     "gpt-4o",
-		StartTime: "2024-05-01T10:00:00Z",
-		EndTime:   "2024-05-01T10:00:05Z",
-		Status:    "success",
+		RequestID:        "req-tools",
+		CallType:         "acompletion",
+		Model:            "gpt-4o",
+		StartTime:        "2024-05-01T10:00:00Z",
+		EndTime:          "2024-05-01T10:00:05Z",
+		Status:           "success",
+		PromptTokens:     "200",
+		CompletionTokens: "80",
 		ToolCalls: json.RawMessage(`[
 			{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{}"}},
 			{"id":"call_2","type":"function","function":{"name":"read_file","arguments":"{}"}}
@@ -306,11 +362,14 @@ func TestComputeTTFT(t *testing.T) {
 func TestToRequestLogTTFT(t *testing.T) {
 	s := SpendLog{
 		RequestID:           "req-ttft",
+		CallType:            "acompletion",
 		Model:               "gpt-4",
 		StartTime:           "2024-05-01T10:00:00.000000Z",
 		CompletionStartTime: "2024-05-01T10:00:01.500000Z", // 1500ms after start
 		EndTime:             "2024-05-01T10:00:05.000000Z", // 5000ms duration
 		Status:              "success",
+		PromptTokens:        "150",
+		CompletionTokens:    "60",
 	}
 	rl, ok := ToRequestLog(s)
 	if !ok {

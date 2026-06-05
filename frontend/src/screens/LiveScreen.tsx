@@ -9,7 +9,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../app/AppContext';
 import { Panel, ModelDot, LiveDot } from '../components';
 import { Sparkline } from '../components/charts';
-import MockBadge from '../components/states/MockBadge';
 import DataState from '../components/states/DataState';
 import { CC, FONT } from '../lib/tokens';
 import { fmtInt } from '../lib/format';
@@ -114,7 +113,7 @@ export default function LiveScreen() {
           ⚠ stream paused — resume from the topbar to continue sampling every {POLL_MS / 1000}s.
         </div>
       )}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 18 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 18 }}>
         <Panel title="live throughput">
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
             <span
@@ -179,7 +178,6 @@ export default function LiveScreen() {
           title="incoming requests"
           right={
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-              <MockBadge title="per-request feed comes from LiteLLM spend-logs, not Prometheus" />
               <LiveDot on={live} />
             </span>
           }

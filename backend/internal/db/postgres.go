@@ -672,8 +672,8 @@ func (s *Store) GetToolTrend(ctx context.Context, from, to time.Time) ([]ToolTre
 }
 
 // UpsertToolData ingests a batch of tool call data from the LiteLLM callback webhook.
-// Each entry in toolCalls may carry: name, tool_call_id, status, latency_ms,
-// input_tokens, output_tokens (all optional except name).
+// Each entry in toolCalls may be in OpenAI format ({id, type, function:{name, arguments}})
+// or flat format ({name, tool_call_id, ...}). Both are normalised before storing.
 //
 // The upsert is idempotent: ON CONFLICT replaces the tools array so retries
 // do not duplicate counts. The canonical per-call schema matches what the
@@ -695,7 +695,13 @@ func (s *Store) UpsertToolData(ctx context.Context, reqID, model string, ts time
 
 	entries := make([]toolCallEntry, 0, len(toolCalls))
 	for _, tc := range toolCalls {
+		// Handle both OpenAI nested format {function:{name:...}} and flat {name:...}.
 		name, _ := tc["name"].(string)
+		if name == "" {
+			if fn, ok := tc["function"].(map[string]interface{}); ok {
+				name, _ = fn["name"].(string)
+			}
+		}
 		name = strings.TrimSpace(name)
 		if name == "" {
 			continue
@@ -706,7 +712,10 @@ func (s *Store) UpsertToolData(ctx context.Context, reqID, model string, ts time
 			Source: "webhook",
 		}
 
-		if id, ok := tc["tool_call_id"].(string); ok && id != "" {
+		// OpenAI format uses "id" at top level; internal format uses "tool_call_id".
+		if id, ok := tc["id"].(string); ok && id != "" {
+			e.ToolCallID = id
+		} else if id, ok := tc["tool_call_id"].(string); ok && id != "" {
 			e.ToolCallID = id
 		}
 		if lat, ok := tc["latency_ms"].(float64); ok {
@@ -727,6 +736,11 @@ func (s *Store) UpsertToolData(ctx context.Context, reqID, model string, ts time
 		entries = append(entries, e)
 	}
 
+	if len(entries) == 0 {
+		log.Printf("UpsertToolData: no valid tool entries extracted from %d raw tool_calls for request %s", len(toolCalls), reqID)
+		return nil
+	}
+
 	toolsJSON, err := json.Marshal(entries)
 	if err != nil {
 		return fmt.Errorf("serialize tools JSONB: %w", err)
@@ -745,6 +759,7 @@ func (s *Store) UpsertToolData(ctx context.Context, reqID, model string, ts time
 	if err != nil {
 		return fmt.Errorf("UpsertToolData: %w", err)
 	}
+	log.Printf("UpsertToolData: stored %d tool call(s) for request %s", len(entries), reqID)
 	return nil
 }
 
