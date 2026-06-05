@@ -256,6 +256,160 @@
     };
   }
 
+  // ============================================================
+  //  SESSIONS — a continuous client↔model working interaction
+  //  (e.g. a coding session). Holds an ordered list of turns
+  //  (jobs); each turn carries a full execution trace of spans.
+  // ============================================================
+  const _fi = (n) => Math.round(n).toLocaleString("en-US");
+
+  const AGENT_CLIENTS = ["claude-code", "cursor", "aider", "continue.dev", "zed", "codex-cli"];
+  const PROJECTS = [
+    "acme-platform/api", "acme-platform/web", "billing-service", "auth-gateway",
+    "data-pipeline", "infra/terraform", "ml-serving", "mobile-app", "substrate/compiler",
+  ];
+  const PROMPTS = [
+    "Refactor the auth middleware to use the new token store.",
+    "Why is the billing webhook integration test flaky?",
+    "Add cursor-based pagination to GET /sessions.",
+    "Convert the Redis cache client to async/await.",
+    "Write unit tests for the rate limiter.",
+    "Find where we leak the DB connection on request timeout.",
+    "Migrate the user model to the v3 schema and update callers.",
+    "Explain this stack trace and propose a minimal fix.",
+    "Add retry with exponential backoff to the http client.",
+    "Optimize the N+1 query in the dashboard loader.",
+    "Document the projection compiler pipeline.",
+    "Set up the GitHub Actions matrix for the test suite.",
+    "Trace why the worker pool deadlocks under load.",
+    "Extract the token-cost estimator into its own module.",
+    "Add structured logging to the ingestion service.",
+    "Review this diff for race conditions.",
+  ];
+  const RESPONSES = [
+    "Updated the middleware and adapter; all 14 tests pass.",
+    "Found a race in the webhook fixture — added an await on flush.",
+    "Added keyset pagination with an opaque cursor helper.",
+    "Converted the client; replaced 9 blocking calls.",
+    "Wrote 11 tests covering burst, drain, and refill paths.",
+    "The connection leaks on the early-return path; added a defer.",
+    "Migrated the model and patched 6 call sites.",
+    "Root cause: nil deref in the retry branch. Patch proposed.",
+    "Wrapped the client in a backoff with jitter, capped at 5 tries.",
+    "Eager-loaded the relation; query count 23 → 2.",
+    "Drafted the pipeline doc with a stage diagram.",
+    "Added a 3-way matrix and cached the module download.",
+    "Traced it to lock ordering; reordered acquisition + added a timeout.",
+    "Extracted the estimator; 38 lines, fully unit-tested.",
+    "Added a structured logger with request-id propagation.",
+    "No races spotted; one nit on the unguarded map write — flagged inline.",
+  ];
+
+  // a single turn's execution trace (queue → prefill → gen ⟂ tools)
+  function makeTrace(tokensIn, tokensOut, tps, baseTps, nTools, status) {
+    const spans = [];
+    let t = 0;
+    const queue = randi(4, 160);
+    spans.push({ kind: "queue", label: "queued", start: t, dur: queue }); t += queue;
+    const prefillSpeed = baseTps * 8;
+    const prefill = Math.round((tokensIn / prefillSpeed) * 1000) + randi(15, 90);
+    spans.push({ kind: "prefill", label: "prompt eval", start: t, dur: prefill, detail: _fi(tokensIn) + " tok · " + Math.round(prefillSpeed) + " tok/s" });
+    const ttft = t + prefill; t = ttft;
+    const genTotal = Math.max(80, Math.round((tokensOut / tps) * 1000));
+    let toksLeft = tokensOut;
+    if (nTools === 0) {
+      spans.push({ kind: "gen", label: "generation", start: t, dur: genTotal, detail: _fi(tokensOut) + " tok · " + tps.toFixed(0) + " t/s" });
+      t += genTotal;
+    } else {
+      let rem = genTotal; const segs = nTools + 1;
+      for (let i = 0; i < segs; i++) {
+        const seg = i === segs - 1 ? rem : Math.max(60, Math.round(rem * rand(0.18, 0.46)));
+        rem = Math.max(0, rem - seg);
+        const segTok = Math.round((Math.max(60, seg) / 1000) * tps);
+        toksLeft -= segTok;
+        spans.push({ kind: "gen", label: "generation", start: t, dur: Math.max(60, seg), detail: _fi(Math.max(0, segTok)) + " tok" });
+        t += Math.max(60, seg);
+        if (i < nTools) {
+          const tool = pick(TOOLS);
+          const heavy = ["run_shell", "python_exec", "http_request", "web_fetch"].includes(tool.id);
+          const dur = heavy ? randi(160, 1500) : randi(8, 90);
+          const failed = status === "error" && i === nTools - 1;
+          spans.push({ kind: "tool", label: tool.id + "()", start: t, dur, detail: dur + "ms", ok: !failed });
+          t += dur;
+        }
+      }
+    }
+    return { spans, total: t, ttft };
+  }
+
+  function weightedModel() {
+    const r = R(); let acc = 0;
+    for (const m of MODELS) { acc += m.share; if (r <= acc) return m; }
+    return MODELS[0];
+  }
+
+  let _sessSeq = 7100;
+  function makeSession(startOffsetMs) {
+    const client = pick(AGENT_CLIENTS);
+    const project = pick(PROJECTS);
+    const primary = weightedModel();
+    const maySwitch = R() > 0.78;
+    const nTurns = randi(3, 13);
+    const startT = Date.now() - startOffsetMs;
+    let cursor = startT, lastEnd = startT;
+    const jobs = [];
+    for (let i = 0; i < nTurns; i++) {
+      const mm = maySwitch && i > nTurns / 2 ? pick(MODELS) : primary;
+      const isFirst = i === 0;
+      const tIn = isFirst ? randi(1800, 9000) : randi(300, 4600);
+      const tOut = randi(120, 2200);
+      const tps = Math.max(8, gauss(mm.baseTps, mm.baseTps * 0.1));
+      const roll = R();
+      const st = roll > 0.975 ? "error" : roll > 0.955 ? "timeout" : "ok";
+      const nTools = pick([0, 0, 1, 1, 2, 2, 3, 4, 5]);
+      const trace = makeTrace(tIn, tOut, tps, mm.baseTps, nTools, st);
+      const pIdx = randi(0, PROMPTS.length - 1);
+      _jobSeq++;
+      jobs.push({
+        id: "job_" + _jobSeq.toString(36), turn: i + 1,
+        sessionOffset: cursor - startT, t: cursor,
+        model: mm.id, modelName: mm.name + " " + mm.params, color: mm.color,
+        type: nTools ? "agent" : "chat", tokensIn: tIn, tokensOut: tOut, tps: +tps.toFixed(1),
+        ttft: trace.ttft, duration: trace.total, status: st, tools: nTools,
+        cost: (tIn + tOut) / 1e6 * 0.42, ctx: Math.min(0.99, (tIn + tOut) / mm.ctxMax + i * 0.035 + R() * 0.03),
+        prompt: PROMPTS[pIdx], response: RESPONSES[pIdx % RESPONSES.length], client, project, trace,
+        endpoint: "/v1/chat/completions",
+      });
+      lastEnd = cursor + trace.total;
+      cursor = lastEnd + randi(2200, 52000); // think / typing gap between turns
+    }
+    const sum2 = (k) => jobs.reduce((a, j) => a + j[k], 0);
+    const status = jobs.some((j) => j.status === "error") ? "error" : jobs.some((j) => j.status === "timeout") ? "timeout" : "ok";
+    const models = [...new Set(jobs.map((j) => j.model))];
+    _sessSeq++;
+    return {
+      id: "sess_" + _sessSeq.toString(36), client, project,
+      startT, endT: lastEnd, duration: lastEnd - startT,
+      jobs, turns: jobs.length, status, models,
+      color: primary.color, primaryModel: primary.name + " " + primary.params,
+      tokensIn: sum2("tokensIn"), tokensOut: sum2("tokensOut"), cost: sum2("cost"),
+      tools: sum2("tools"), tps: sum2("tps") / jobs.length,
+      activeMs: jobs.reduce((a, j) => a + j.duration, 0),
+    };
+  }
+
+  let _sessPool = null;
+  function allSessions() {
+    if (_sessPool) return _sessPool;
+    const out = [];
+    let off = randi(90000, 600000);
+    for (let i = 0; i < 34; i++) { out.push(makeSession(off)); off += randi(1.4 * 3600e3, 8 * 3600e3); }
+    _sessPool = out.sort((a, b) => b.startT - a.startT);
+    return _sessPool;
+  }
+  function recentSessions(n) { return allSessions().slice(0, n); }
+  function findSession(id) { return allSessions().find((s) => s.id === id); }
+
   function fmtTime(t, range) {
     const d = new Date(t);
     const hh = String(d.getHours()).padStart(2, "0");
@@ -270,6 +424,8 @@
     MODELS, TOOLS, RANGES,
     buildSeries, summary, modelStats, toolStats,
     recentJobs, makeJob, CHANGES, heatmap, ttftHistogram, liveTick,
+    makeSession, allSessions, recentSessions, findSession, makeTrace,
+    AGENT_CLIENTS, PROJECTS,
     fmtTime,
     rand, randi, pick, gauss,
   };

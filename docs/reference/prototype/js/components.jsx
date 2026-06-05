@@ -128,7 +128,7 @@ function LiveDot({ on }) {
 function Sidebar({ route, onNav }) {
   const groups = [
     { h: "monitor", items: [["overview", "Overview"], ["live", "Live stream"]] },
-    { h: "analyze", items: [["models", "Models"], ["jobs", "Job history"], ["tools", "Tool usage"]] },
+    { h: "analyze", items: [["models", "Models"], ["sessions", "Session history"], ["tools", "Tool usage"]] },
     { h: "account", items: [["costs", "Costs & consumption"], ["settings", "Config & changes"]] },
   ];
   return (
@@ -170,7 +170,7 @@ function Sidebar({ route, onNav }) {
 }
 
 /* ---- topbar ---- */
-function Topbar({ title, crumb, range, onRange, live, onToggleLive, showLive }) {
+function Topbar({ title, crumb, range, onRange, live, onToggleLive, showLive, showRange = true }) {
   return (
     <header style={{ position: "sticky", top: 0, zIndex: 30, height: 60, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "0 28px", borderBottom: `1px solid ${CC.rule}`, background: "rgba(5,9,17,0.86)", backdropFilter: "blur(10px)" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
@@ -183,7 +183,7 @@ function Topbar({ title, crumb, range, onRange, live, onToggleLive, showLive }) 
             <LiveDot on={live} />
           </button>
         )}
-        <Segmented options={[{ value: "1h", label: "1h" }, { value: "24h", label: "24h" }, { value: "7d", label: "7d" }, { value: "30d", label: "30d" }]} value={range} onChange={onRange} />
+        {showRange && <Segmented options={[{ value: "1h", label: "1h" }, { value: "24h", label: "24h" }, { value: "7d", label: "7d" }, { value: "30d", label: "30d" }]} value={range} onChange={onRange} />}
       </div>
     </header>
   );

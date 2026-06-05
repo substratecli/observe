@@ -109,16 +109,6 @@ var migrationStatements = []string{
 		created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_config_changes_created_at ON config_changes (created_at DESC)`,
-	`DO $$ BEGIN
-		IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='tools' AND data_type!='jsonb') THEN
-			ALTER TABLE request_logs ALTER COLUMN tools DROP DEFAULT;
-			ALTER TABLE request_logs ALTER COLUMN tools TYPE JSONB USING '[]'::jsonb;
-			ALTER TABLE request_logs ALTER COLUMN tools SET DEFAULT '[]'::jsonb;
-		END IF;
-		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='tool_call_count') THEN
-			ALTER TABLE request_logs ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0;
-		END IF;
-	END $$`,
 	`CREATE TABLE IF NOT EXISTS request_logs (
 		id              TEXT PRIMARY KEY,
 		ts              TIMESTAMPTZ NOT NULL,
@@ -136,6 +126,18 @@ var migrationStatements = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_request_logs_ts ON request_logs (ts DESC)`,
 	`CREATE INDEX IF NOT EXISTS idx_request_logs_tools ON request_logs USING GIN (tools)`,
+	// Idempotent column upgrades — run AFTER CREATE TABLE so they are safe on
+	// a fresh database (the table is guaranteed to exist by this point).
+	`DO $$ BEGIN
+		IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='tools' AND data_type!='jsonb') THEN
+			ALTER TABLE request_logs ALTER COLUMN tools DROP DEFAULT;
+			ALTER TABLE request_logs ALTER COLUMN tools TYPE JSONB USING '[]'::jsonb;
+			ALTER TABLE request_logs ALTER COLUMN tools SET DEFAULT '[]'::jsonb;
+		END IF;
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='tool_call_count') THEN
+			ALTER TABLE request_logs ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0;
+		END IF;
+	END $$`,
 	// Durable poll cursor: one row per poller key tracks the last successfully
 	// ingested window end. Replaces the fragile max(ts) heuristic so restarts
 	// and gaps > 24h are handled correctly.
@@ -434,7 +436,13 @@ func (s *Store) UpsertRequestLogs(ctx context.Context, logs []RequestLog) error 
 			ts = EXCLUDED.ts, client = EXCLUDED.client, model = EXCLUDED.model,
 			call_type = EXCLUDED.call_type, tokens_in = EXCLUDED.tokens_in,
 			tokens_out = EXCLUDED.tokens_out, ttft_ms = EXCLUDED.ttft_ms,
-			tools = EXCLUDED.tools, tool_call_count = EXCLUDED.tool_call_count, status = EXCLUDED.status,
+			tools            = CASE WHEN EXCLUDED.tools != '[]'::jsonb
+			                        THEN EXCLUDED.tools
+			                        ELSE request_logs.tools END,
+			tool_call_count  = CASE WHEN EXCLUDED.tool_call_count > 0
+			                        THEN EXCLUDED.tool_call_count
+			                        ELSE request_logs.tool_call_count END,
+			status = EXCLUDED.status,
 			spend = EXCLUDED.spend, duration_ms = EXCLUDED.duration_ms,
 			session_id = COALESCE(EXCLUDED.session_id, request_logs.session_id),
 			prompt_messages = COALESCE(EXCLUDED.prompt_messages, request_logs.prompt_messages),
