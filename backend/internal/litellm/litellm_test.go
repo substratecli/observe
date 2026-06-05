@@ -1,7 +1,11 @@
 package litellm
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -223,18 +227,29 @@ func TestToRequestLogWithToolCalls(t *testing.T) {
 	}
 }
 
-// TestFetchSpendLogsEndDateIsExclusive documents the LiteLLM API contract:
-// end_date is exclusive, so we must add 1 day to include today's records.
-func TestFetchSpendLogsEndDateIsExclusive(t *testing.T) {
-	// We construct the URL params the same way FetchSpendLogs does and verify
-	// the end_date is tomorrow relative to the supplied end time.
-	end := time.Date(2026, 6, 5, 14, 0, 0, 0, time.UTC)
-	wantEndDate := "2026-06-06" // end + 1 day
+// TestFetchSpendLogsNoDateFilter documents that FetchSpendLogs no longer uses
+// start_date/end_date params (LiteLLM's date filter is unreliable across versions).
+// Timestamp-based filtering is done in Go using the poll cursor instead.
+func TestFetchSpendLogsNoDateFilter(t *testing.T) {
+	// Verify FetchSpendLogs calls /spend/logs with only a limit param.
+	var gotURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURL = r.URL.String()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
 
-	// Re-implement the param construction inline to keep the test self-contained.
-	endDate := end.UTC().AddDate(0, 0, 1).Format("2006-01-02")
-	if endDate != wantEndDate {
-		t.Errorf("end_date = %q, want %q", endDate, wantEndDate)
+	c := NewClient(srv.URL, "")
+	_, err := c.FetchSpendLogs(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(gotURL, "start_date") || strings.Contains(gotURL, "end_date") {
+		t.Errorf("FetchSpendLogs must not use date params; got URL %q", gotURL)
+	}
+	if !strings.Contains(gotURL, "limit=10") {
+		t.Errorf("FetchSpendLogs should pass limit param; got URL %q", gotURL)
 	}
 }
 
