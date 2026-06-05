@@ -1,0 +1,134 @@
+// Package grouper assigns synthetic_session_id values to request_logs rows that
+// lack one. It uses a time-gap heuristic partitioned by (client, model):
+// consecutive requests from the same client+model pair within GapMinutes of
+// each other are placed in the same synthetic session.
+package grouper
+
+import (
+	"context"
+	"log"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/substrate-observe/backend/internal/db"
+)
+
+const (
+	defaultGapMinutes = 30
+	maxRowsPerRun     = 5000
+	tickInterval      = 2 * time.Minute
+)
+
+// SessionGrouper periodically assigns synthetic_session_id to ungrouped rows.
+type SessionGrouper struct {
+	store      *db.Store
+	GapMinutes int
+}
+
+// New creates a SessionGrouper. SESSION_GAP_MINUTES env var overrides the
+// default gap of 30 minutes.
+func New(store *db.Store) *SessionGrouper {
+	gap := defaultGapMinutes
+	if v := os.Getenv("SESSION_GAP_MINUTES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			gap = n
+		}
+	}
+	return &SessionGrouper{store: store, GapMinutes: gap}
+}
+
+// Run starts the periodic grouping loop. It processes ungrouped rows
+// immediately on startup (backfill) then again every tickInterval.
+// Returns when ctx is cancelled.
+func (g *SessionGrouper) Run(ctx context.Context) {
+	if !g.store.Enabled() {
+		log.Println("Session grouper: database unavailable, skipping")
+		return
+	}
+	log.Printf("Session grouper starting (gap=%dm, tick=%s)", g.GapMinutes, tickInterval)
+	g.group(ctx)
+
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			g.group(ctx)
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// partitionKey uniquely identifies a (client, model) stream.
+type partitionKey struct{ client, model string }
+
+// partitionState tracks the open group for one (client, model) partition.
+type partitionState struct {
+	synID  string
+	lastTs time.Time
+}
+
+func (g *SessionGrouper) group(ctx context.Context) {
+	gap := time.Duration(g.GapMinutes) * time.Minute
+
+	// Rows that arrived within the last gap window may still have follow-ups,
+	// so we only process rows older than cutoff to avoid splitting live sessions.
+	cutoff := time.Now().Add(-gap)
+
+	// Seed open groups from the most recent already-grouped row per partition.
+	ctxRows, err := g.store.QueryGrouperContext(ctx)
+	if err != nil {
+		log.Printf("Session grouper: QueryGrouperContext error: %v", err)
+		return
+	}
+	state := make(map[partitionKey]*partitionState, len(ctxRows))
+	for _, c := range ctxRows {
+		k := partitionKey{c.Client, c.Model}
+		state[k] = &partitionState{synID: c.SynID, lastTs: c.LastTs}
+	}
+
+	// Fetch ungrouped rows ordered by (client, model, ts) so we can walk each
+	// partition in sequence without sorting in Go.
+	rows, err := g.store.QueryUngroupedRows(ctx, cutoff, maxRowsPerRun)
+	if err != nil {
+		log.Printf("Session grouper: QueryUngroupedRows error: %v", err)
+		return
+	}
+	if len(rows) == 0 {
+		return
+	}
+
+	assignments := make(map[string]string, len(rows))
+	for _, row := range rows {
+		k := partitionKey{row.Client, row.Model}
+		st, ok := state[k]
+
+		if !ok || row.Ts.Sub(st.lastTs) > gap {
+			// Start a new synthetic session: use this row's ID as the group anchor.
+			st = &partitionState{synID: row.ID, lastTs: row.Ts}
+			state[k] = st
+		} else {
+			st.lastTs = row.Ts
+		}
+
+		assignments[row.ID] = st.synID
+	}
+
+	if err := g.store.BulkSetSyntheticSessionIDs(ctx, assignments); err != nil {
+		log.Printf("Session grouper: BulkSetSyntheticSessionIDs error: %v", err)
+		return
+	}
+
+	log.Printf("Session grouper: assigned %d rows → %d synthetic sessions",
+		len(assignments), countDistinct(assignments))
+}
+
+func countDistinct(m map[string]string) int {
+	seen := make(map[string]struct{}, len(m))
+	for _, v := range m {
+		seen[v] = struct{}{}
+	}
+	return len(seen)
+}

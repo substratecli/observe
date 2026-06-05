@@ -12,6 +12,7 @@ import (
 
 	"github.com/substrate-observe/backend/api"
 	"github.com/substrate-observe/backend/internal/db"
+	"github.com/substrate-observe/backend/internal/grouper"
 	"github.com/substrate-observe/backend/internal/litellm"
 )
 
@@ -50,6 +51,9 @@ func main() {
 	} else {
 		log.Println("LITELLM_URL not set; skipping request-log poller")
 	}
+
+	// Start session grouper: assigns synthetic_session_id by time-gap heuristic.
+	go grouper.New(store).Run(pollerCtx)
 
 	// Register the thin-proxy API layer (replaces the old /api/ stub).
 	apiHandler := api.NewHandler(promURL)

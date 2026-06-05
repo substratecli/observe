@@ -162,6 +162,17 @@ var migrationStatements = []string{
 			ALTER TABLE request_logs ADD COLUMN response_text TEXT;
 		END IF;
 	END $$`,
+	// synthetic_session_id — assigned by the session grouper using time-gap
+	// heuristic partitioned by (client, model). Replaces per-request UUIDs.
+	`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='synthetic_session_id') THEN
+			ALTER TABLE request_logs ADD COLUMN synthetic_session_id TEXT;
+		END IF;
+	END $$`,
+	// Index for session lookups (ListSessions, GetSessionJobs).
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_syn_session ON request_logs (synthetic_session_id) WHERE synthetic_session_id IS NOT NULL`,
+	// Partial index for the grouper's unassigned-row scan.
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_ungrouped ON request_logs (client, model, ts, id) WHERE synthetic_session_id IS NULL`,
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
@@ -762,7 +773,7 @@ type SessionFilter struct {
 }
 
 // ListSessions returns paginated session-level aggregations from request_logs.
-// Only rows with a non-empty session_id are included.
+// Only rows with a synthetic_session_id assigned by the session grouper are included.
 func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]SessionRow, int, error) {
 	if !s.Enabled() {
 		return nil, 0, ErrUnavailable
@@ -772,7 +783,7 @@ func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]SessionRow
 		limit = 50
 	}
 
-	conds := []string{"session_id IS NOT NULL", "session_id != ''"}
+	conds := []string{"synthetic_session_id IS NOT NULL"}
 	args := make([]interface{}, 0, 6)
 	add := func(cond string, val interface{}) {
 		args = append(args, val)
@@ -793,14 +804,13 @@ func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]SessionRow
 	if q := strings.TrimSpace(f.Q); q != "" {
 		args = append(args, "%"+strings.ToLower(q)+"%")
 		n := len(args)
-		conds = append(conds, fmt.Sprintf(
-			"(lower(session_id) LIKE $%d OR lower(client) LIKE $%d)", n, n))
+		conds = append(conds, fmt.Sprintf("lower(client) LIKE $%d", n))
 	}
 	where := "WHERE " + strings.Join(conds, " AND ")
 
 	var total int
 	if err := s.pool.QueryRow(ctx,
-		"SELECT COUNT(DISTINCT session_id) FROM request_logs "+where, args...,
+		"SELECT COUNT(DISTINCT synthetic_session_id) FROM request_logs "+where, args...,
 	).Scan(&total); err != nil {
 		return nil, 0, err
 	}
@@ -808,7 +818,7 @@ func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]SessionRow
 	pagedArgs := append(append([]interface{}{}, args...), limit, f.Offset)
 	query := fmt.Sprintf(`
 		SELECT
-			session_id,
+			synthetic_session_id,
 			MIN(ts) AS first_ts,
 			MAX(ts) AS last_ts,
 			MAX(client) AS client,
@@ -824,7 +834,7 @@ func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]SessionRow
 			array_agg(DISTINCT model ORDER BY model) FILTER (WHERE model != '') AS models
 		FROM request_logs
 		%s
-		GROUP BY session_id
+		GROUP BY synthetic_session_id
 		ORDER BY first_ts DESC
 		LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2)
 
@@ -854,7 +864,7 @@ func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]SessionRow
 	return out, total, rows.Err()
 }
 
-// GetSessionJobs returns all request logs for a single session ordered by ts ASC.
+// GetSessionJobs returns all request logs for a single synthetic session ordered by ts ASC.
 func (s *Store) GetSessionJobs(ctx context.Context, sessionID string) ([]RequestLog, error) {
 	if !s.Enabled() {
 		return nil, ErrUnavailable
@@ -864,7 +874,7 @@ func (s *Store) GetSessionJobs(ctx context.Context, sessionID string) ([]Request
 		       ttft_ms, tools, tool_call_count, status, spend, duration_ms,
 		       COALESCE(session_id, ''), prompt_messages, COALESCE(response_text, '')
 		FROM request_logs
-		WHERE session_id = $1
+		WHERE synthetic_session_id = $1
 		ORDER BY ts ASC, id ASC`, sessionID)
 	if err != nil {
 		return nil, err
@@ -885,6 +895,115 @@ func (s *Store) GetSessionJobs(ctx context.Context, sessionID string) ([]Request
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// ---- session grouper helpers ------------------------------------------------
+
+// UngroupedRow is a minimal projection used by the session grouper.
+type UngroupedRow struct {
+	ID     string
+	Ts     time.Time
+	Client string
+	Model  string
+}
+
+// QueryUngroupedRows returns rows where synthetic_session_id IS NULL and
+// ts < cutoff, ordered by (client, model, ts, id) so the grouper can walk
+// each partition in arrival order. Up to limit rows are returned.
+func (s *Store) QueryUngroupedRows(ctx context.Context, cutoff time.Time, limit int) ([]UngroupedRow, error) {
+	if !s.Enabled() {
+		return nil, ErrUnavailable
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, ts, client, model
+		FROM request_logs
+		WHERE synthetic_session_id IS NULL AND ts < $1
+		ORDER BY client, model, ts ASC, id ASC
+		LIMIT $2`, cutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]UngroupedRow, 0, limit)
+	for rows.Next() {
+		var r UngroupedRow
+		if err := rows.Scan(&r.ID, &r.Ts, &r.Client, &r.Model); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// GrouperContext holds the last grouped row per (client, model) partition,
+// used by the grouper to extend in-progress sessions across runs.
+type GrouperContext struct {
+	Client string
+	Model  string
+	LastTs time.Time
+	SynID  string
+}
+
+// QueryGrouperContext returns the most recent grouped row for every
+// (client, model) partition. Used to seed the grouper on each run.
+func (s *Store) QueryGrouperContext(ctx context.Context) ([]GrouperContext, error) {
+	if !s.Enabled() {
+		return nil, ErrUnavailable
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ON (client, model)
+			client, model, ts, synthetic_session_id
+		FROM request_logs
+		WHERE synthetic_session_id IS NOT NULL
+		ORDER BY client, model, ts DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []GrouperContext
+	for rows.Next() {
+		var g GrouperContext
+		if err := rows.Scan(&g.Client, &g.Model, &g.LastTs, &g.SynID); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// BulkSetSyntheticSessionIDs sets synthetic_session_id for a batch of rows
+// inside a single transaction. assignments maps request_id → synthetic_session_id.
+func (s *Store) BulkSetSyntheticSessionIDs(ctx context.Context, assignments map[string]string) error {
+	if !s.Enabled() {
+		return ErrUnavailable
+	}
+	if len(assignments) == 0 {
+		return nil
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	batch := &pgx.Batch{}
+	for id, synID := range assignments {
+		batch.Queue(`UPDATE request_logs SET synthetic_session_id = $1 WHERE id = $2`, synID, id)
+	}
+	results := tx.SendBatch(ctx, batch)
+	for range assignments {
+		if _, err := results.Exec(); err != nil {
+			results.Close()
+			return err
+		}
+	}
+	if err := results.Close(); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ---- nullable helpers -------------------------------------------------------
