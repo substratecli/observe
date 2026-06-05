@@ -85,10 +85,7 @@ function PlaceholderBanner({ reason }: { reason: 'no-models' | 'backend-error' }
             <>The dashboard backend or Prometheus is unreachable. Check that the stack is up
             (<code>docker compose ps</code>) and reload.</>
           ) : (
-            <>Prometheus has no <code>litellm_*</code> series with a <code>model</code> label yet.
-            Send one request through LiteLLM — e.g. via Copilot CLI, or
-            {' '}<code>curl http://localhost:4000/v1/chat/completions …</code> — and your models
-            appear here automatically within ~5s (one scrape interval).</>
+            <>No request data found in the selected time range. Send a request through LiteLLM — e.g. via Copilot CLI — and data appears here after the next poll cycle (~30s).</>
           )}
         </span>
       </div>
@@ -183,10 +180,10 @@ function DetailGrid({ isReal, rollup, mockStat, loading }: {
   if (isReal) {
     if (rollup && !loading) {
       rows.push(
+        { label: 'tokens', value: fmtNum(rollup.tokensIn + rollup.tokensOut) },
         { label: 'requests', value: fmtInt(rollup.requests) },
         { label: 'throughput', value: rollup.tps.toFixed(1), unit: 't/s' },
         { label: 'ttft p50', value: String(Math.round(rollup.ttft)), unit: 'ms' },
-        { label: 'tokens', value: fmtNum(rollup.tokensIn + rollup.tokensOut) },
         { label: 'error rate', value: rollup.errRate.toFixed(2), unit: '%' },
         { label: 'consumption', value: '$' + rollup.spend.toFixed(2) },
       );
@@ -429,56 +426,29 @@ export default function ModelsScreen() {
   const stats = useMemo(() => modelStats(range), [range]);
   const maxTps = Math.max(...stats.map((m) => m.p50), 1);
 
-  // ---- real models from /api/models ---
-  const [modelNames, setModelNames] = useState<string[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(true);
-  const [modelsError, setModelsError] = useState<unknown>(null);
+  // ---- per-model rollups (requests, tokens, tps, ttft, err, spend) ---
+  // One grouped query returns stats for ALL models; the detail view picks the
+  // selected model out of this, and the compare table renders every row.
+  const rollups = useAsync((signal) => api.modelsRollup(range, { signal }), [range]);
 
-  useEffect(() => {
-    let cancelled = false;
-    setModelsLoading(true);
-    setModelsError(null);
+  // ---- real models: driven from rollup data (PostgreSQL-backed) ---
+  // No separate api.models() call needed — rollups.data provides model names
+  // for chips, and only shows models with actual data in the selected range.
 
-    api.models().then((names) => {
-      if (cancelled) return;
-      // Filter out empty names and internal placeholders.
-      const filtered = names.filter(
-        (n: string) => n && !n.startsWith('_') && !n.startsWith('litellm_'),
-      );
-      setModelNames(filtered);
-      setModelsLoading(false);
-
-      // Auto-select first model on mount.
-      if (!cancelled && filtered.length > 0) {
-        const first = filtered[0];
-        setSel(first);
-        setSelectedRealModel(first);
-      } else {
-        // No models available — drop into mock mode; clear the loading guard.
-        setSeriesLoading(false);
-      }
-    }).catch((err: unknown) => {
-      if (cancelled) return;
-      console.warn('Failed to load models from backend, using mock data', err);
-      setModelsError(err);
-      setModelsLoading(false);
-      setSeriesLoading(false); // mock mode — no real series fetch will happen
-    });
-
-    return () => { cancelled = true; };
-  }, [range]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const isRealMode = !modelsError && modelNames.length > 0;
+  const isRealMode = rollups.status !== 'error' && (rollups.data?.length ?? 0) > 0;
 
   // ---- selection ---
   const [selId, setSel] = useState<string>('');
   const [selectedRealModel, setSelectedRealModel] = useState<string | null>(null);
 
+  // Auto-select first model when rollup data lands.
   useEffect(() => {
-    if (isRealMode && selectedRealModel) {
-      setSel(selectedRealModel);
+    if (rollups.data && rollups.data.length > 0 && !selectedRealModel) {
+      const first = rollups.data[0].model;
+      setSel(first);
+      setSelectedRealModel(first);
     }
-  }, [isRealMode, selectedRealModel]);
+  }, [rollups.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeModelName = isRealMode ? selectedRealModel : null;
   const mockSel = !isRealMode ? stats.find((m) => m.id === selId) || stats[0] : null;
@@ -487,11 +457,6 @@ export default function ModelsScreen() {
   const [reqRatePoints, setReqRatePoints] = useState<TimePoint[]>([]);
   const [tokRatePoints, setTokRatePoints] = useState<TimePoint[]>([]);
   const [seriesLoading, setSeriesLoading] = useState(true);
-
-  // ---- per-model rollups (requests, tokens, tps, ttft, err, spend) ---
-  // One grouped query returns stats for ALL models; the detail view picks the
-  // selected model out of this, and the compare table renders every row.
-  const rollups = useAsync((signal) => api.modelsRollup(range, { signal }), [range]);
 
   // The selected model's rollup, mapped into the shape DetailGrid/PercentileBar
   // expect (ttft → ms, errRate → %). Null until rollups land or if absent.
@@ -517,62 +482,40 @@ export default function ModelsScreen() {
   );
 
   useEffect(() => {
-    if (!isRealMode || !activeModelName) return;
+    const isReal = rollups.status !== 'error' && (rollups.data?.length ?? 0) > 0;
+    if (!isReal || !activeModelName) {
+      setSeriesLoading(false);
+      return;
+    }
 
     let cancelled = false;
     setSeriesLoading(true);
 
-    // Fetch both total_requests and output_tokens with litellm_model filter.
-    Promise.all([
-      api.metrics('total_requests', range, { litellm_model: activeModelName }),
-      api.metrics('output_tokens', range, { litellm_model: activeModelName }),
-    ]).then(([reqRes, tokRes]) => {
+    api.modelsTimeseries(activeModelName, range).then((res) => {
       if (cancelled) return;
-
-      // ---- requests/sec series ----
-      const reqSeries = reqRes.data.result?.[0];
-      let points: TimePoint[] = [];
-
-      if (!reqSeries || !reqSeries.values?.length) {
-        setReqRatePoints([]);
-        setTokRatePoints([]);
-        setSeriesLoading(false);
-        return;
-      }
-
-      // Align timestamps from request rate (always available as baseline).
-      const tpsPoints = reqSeries.values.map(([t, v]) => [t * 1000, Number(v)] as [number, number]);
-      points = tpsPoints.map(([t, v]) => ({
-        t,
-        requests: Math.max(0, Math.round(v)),
-        ttft: 0,
-        tokensIn: 0,
-        tokensOut: 0,
-        ctxUse: 0,
-      }));
-
-      // ---- output tokens/sec series (same timestamps) ----
-      const tokSeries = tokRes.data.result?.[0];
-      if (tokSeries && tokSeries.values?.length) {
-        const tokPoints = tokSeries.values.map(([t, v]) => [t * 1000, Number(v)] as [number, number]);
-        points = points.map((p, i) => ({
-          ...p,
-          tokensOut: Math.max(0, tokPoints[i]?.[1] ?? 0),
-        }));
-
-        // Also update token rate for chart display.
-        setTokRatePoints(points.map(p => ({ t: p.t, tps: p.tokensOut })));
-      }
-
-      setReqRatePoints(points);
+      const pts = res.points ?? [];
+      setReqRatePoints(pts.map(p => ({
+        t: p.t * 1000,  // unix seconds → ms for TimeChart
+        requests: p.requests,
+        tokensOut: p.tokensOut,
+        ttft: 0, tokensIn: 0, ctxUse: 0,
+      })));
+      setTokRatePoints(pts.map(p => ({
+        t: p.t * 1000,
+        tps: p.tokensOut,
+        ttft: 0, tokensIn: 0, tokensOut: 0, ctxUse: 0, requests: 0,
+      })));
       setSeriesLoading(false);
     }).catch((err: unknown) => {
-      console.warn('Failed to fetch real model data', err);
+      if (cancelled) return;
+      console.warn('Failed to fetch model timeseries', err);
+      setReqRatePoints([]);
+      setTokRatePoints([]);
       setSeriesLoading(false);
     });
 
     return () => { cancelled = true; };
-  }, [range, activeModelName]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [range, activeModelName, rollups.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---- render --- */
   const mockSeries = mockSel ? modelSeries(range, mockSel) : [];
@@ -580,17 +523,17 @@ export default function ModelsScreen() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
       {/* advisory banner when not in real mode (placeholder/mock data) */}
-      {!modelsLoading && !isRealMode && (
-        <PlaceholderBanner reason={modelsError ? 'backend-error' : 'no-models'} />
+      {rollups.status !== 'loading' && !isRealMode && (
+        <PlaceholderBanner reason={rollups.status === 'error' ? 'backend-error' : 'no-models'} />
       )}
 
-      {/* model picker chips  real from API or fallback to mock */}
-      {modelsLoading ? (
+      {/* model picker chips  real from rollup data or fallback to mock */}
+      {rollups.status === 'loading' && !rollups.data ? (
         <div style={{ padding: '14px 18px', color: CC.frostSoft, fontFamily: FONT.mono, fontSize: 13 }}>
-          Loading models\u2026
+          Loading models…
         </div>
       ) : isRealMode ? (
-        <RealModelChips names={modelNames} selId={selectedRealModel!} setSel={(id) => { setSel(id); setSelectedRealModel(id); }} />
+        <RealModelChips names={rollups.data!.map(r => r.model)} selId={selectedRealModel ?? ''} setSel={(id) => { setSel(id); setSelectedRealModel(id); }} />
       ) : (
         <MockModelChips stats={stats} selId={selId} setSel={setSel} />
       )}

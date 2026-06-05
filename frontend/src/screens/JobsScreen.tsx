@@ -14,7 +14,7 @@ import MockBadge from '../components/states/MockBadge';
 import DataState from '../components/states/DataState';
 import { CC, FONT, MODEL_COLORS } from '../lib/tokens';
 import { fmtNum } from '../lib/format';
-import { api, type RequestRow } from '../lib/api';
+import { api, ApiError, type RequestRow } from '../lib/api';
 import { useAsync } from '../lib/useAsync';
 import { recentJobs, MODELS, type Job, type JobType } from '../lib/mockData';
 
@@ -142,9 +142,10 @@ export default function JobsScreen() {
       ? modelList.data
       : null;
 
-  // Only fall back to mock when the backend ERRORS (ApiError / unreachable).
-  // A reachable backend returning zero rows is a real empty state, not mock.
-  const useMock = reqs.status === 'error';
+  // Only fall back to mock when the backend explicitly reports DB unavailability
+  // (503). Real server errors (500, 502, etc.) surface as visible error states
+  // so backend bugs are not silently hidden behind sample data.
+  const useMock = reqs.status === 'error' && reqs.error instanceof ApiError && reqs.error.status === 503;
 
   // Mock dataset — filtered locally so the mock view honours the filter bar.
   const mockAll = useMemo<Job[]>(() => recentJobs(46), [range]);

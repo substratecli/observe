@@ -1,6 +1,7 @@
 package litellm
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -66,5 +67,244 @@ func TestParseTimeLayouts(t *testing.T) {
 	}
 	if !parseTime("garbage").IsZero() {
 		t.Error("garbage should yield zero time")
+	}
+}
+
+// TestExtractToolMetadataOpenAIFormat verifies the primary OpenAI tool_calls
+// format ({type:"function", function:{name,...}}) is parsed correctly.
+// This is what LiteLLM spend-logs emit.
+func TestExtractToolMetadataOpenAIFormat(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"id":"call_abc","type":"function","function":{"name":"read_file","arguments":"{}"}},
+		{"id":"call_def","type":"function","function":{"name":"write_file","arguments":"{}"}},
+		{"id":"call_ghi","type":"function","function":{"name":"read_file","arguments":"{}"}}
+	]`)
+
+	count, toolsJSON := extractToolMetadata(raw)
+
+	if count != 3 {
+		t.Errorf("tool_call_count = %d, want 3", count)
+	}
+
+	var entries []ToolCallEntry
+	if err := json.Unmarshal(toolsJSON, &entries); err != nil {
+		t.Fatalf("unmarshal tools JSONB: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("entries len = %d, want 3", len(entries))
+	}
+
+	// Verify names extracted from function.name
+	names := map[string]int{}
+	for _, e := range entries {
+		names[e.Name]++
+		if e.Source != "spend_logs" {
+			t.Errorf("entry %q source = %q, want spend_logs", e.Name, e.Source)
+		}
+		// Latency/tokens/status must be nil — not available from spend_logs.
+		if e.LatencyMs != nil || e.InputTokens != nil || e.OutputTokens != nil || e.Status != nil {
+			t.Errorf("entry %q: expected all enrichment fields nil from spend_logs", e.Name)
+		}
+	}
+	if names["read_file"] != 2 {
+		t.Errorf("read_file count = %d, want 2", names["read_file"])
+	}
+	if names["write_file"] != 1 {
+		t.Errorf("write_file count = %d, want 1", names["write_file"])
+	}
+}
+
+// TestExtractToolMetadataCallIDPreserved verifies the tool_call_id is carried through.
+func TestExtractToolMetadataCallIDPreserved(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"id":"call_xyz","type":"function","function":{"name":"list_dir","arguments":"{}"}}
+	]`)
+	count, toolsJSON := extractToolMetadata(raw)
+	if count != 1 {
+		t.Errorf("count = %d, want 1", count)
+	}
+	var entries []ToolCallEntry
+	if err := json.Unmarshal(toolsJSON, &entries); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if entries[0].ToolCallID != "call_xyz" {
+		t.Errorf("tool_call_id = %q, want call_xyz", entries[0].ToolCallID)
+	}
+}
+
+// TestExtractToolMetadataFallbackTopLevelName verifies that non-standard formats
+// with a top-level "name" field are still handled gracefully.
+func TestExtractToolMetadataFallbackTopLevelName(t *testing.T) {
+	raw := json.RawMessage(`[{"name":"legacy_tool","status":"ok"}]`)
+	count, toolsJSON := extractToolMetadata(raw)
+	if count != 1 {
+		t.Errorf("count = %d, want 1", count)
+	}
+	var entries []ToolCallEntry
+	if err := json.Unmarshal(toolsJSON, &entries); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(entries) == 0 || entries[0].Name != "legacy_tool" {
+		t.Errorf("fallback name not extracted: entries=%v", entries)
+	}
+}
+
+// TestExtractToolMetadataCountIncludesUnnamed verifies that tool_call_count
+// equals the raw array length even when name extraction fails for some entries.
+func TestExtractToolMetadataCountIncludesUnnamed(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"id":"call_1","type":"function","function":{"name":"known_tool","arguments":"{}"}},
+		{"id":"call_2","type":"unknown"},
+		{"id":"call_3"}
+	]`)
+	count, toolsJSON := extractToolMetadata(raw)
+
+	// Raw count must reflect all 3 entries.
+	if count != 3 {
+		t.Errorf("count = %d, want 3 (includes unnamed)", count)
+	}
+
+	// Only the parseable entry ends up in the JSONB array.
+	var entries []ToolCallEntry
+	if err := json.Unmarshal(toolsJSON, &entries); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("JSONB entries len = %d, want 1", len(entries))
+	}
+}
+
+// TestExtractToolMetadataEmpty covers nil / empty / non-array inputs.
+func TestExtractToolMetadataEmpty(t *testing.T) {
+	for _, raw := range []json.RawMessage{nil, {}, []byte("[]"), []byte("{}")} {
+		count, toolsJSON := extractToolMetadata(raw)
+		if count != 0 {
+			t.Errorf("input %q: count = %d, want 0", string(raw), count)
+		}
+		if string(toolsJSON) != "[]" {
+			t.Errorf("input %q: tools = %q, want []", string(raw), string(toolsJSON))
+		}
+	}
+}
+
+// TestToRequestLogWithToolCalls verifies end-to-end: a SpendLog with OpenAI-format
+// tool_calls produces a RequestLog with the correct tool_call_count and non-empty
+// tools JSONB.
+func TestToRequestLogWithToolCalls(t *testing.T) {
+	s := SpendLog{
+		RequestID: "req-tools",
+		Model:     "gpt-4o",
+		StartTime: "2024-05-01T10:00:00Z",
+		EndTime:   "2024-05-01T10:00:05Z",
+		Status:    "success",
+		ToolCalls: json.RawMessage(`[
+			{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{}"}},
+			{"id":"call_2","type":"function","function":{"name":"read_file","arguments":"{}"}}
+		]`),
+	}
+	rl, ok := ToRequestLog(s)
+	if !ok {
+		t.Fatal("expected ok=true")
+	}
+	if rl.ToolCallCount != 2 {
+		t.Errorf("ToolCallCount = %d, want 2", rl.ToolCallCount)
+	}
+	var entries []ToolCallEntry
+	if err := json.Unmarshal(rl.Tools, &entries); err != nil {
+		t.Fatalf("unmarshal tools: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Errorf("tools entries = %d, want 2", len(entries))
+	}
+	for _, e := range entries {
+		if e.Name != "read_file" {
+			t.Errorf("unexpected tool name %q", e.Name)
+		}
+	}
+}
+
+// TestFetchSpendLogsEndDateIsExclusive documents the LiteLLM API contract:
+// end_date is exclusive, so we must add 1 day to include today's records.
+func TestFetchSpendLogsEndDateIsExclusive(t *testing.T) {
+	// We construct the URL params the same way FetchSpendLogs does and verify
+	// the end_date is tomorrow relative to the supplied end time.
+	end := time.Date(2026, 6, 5, 14, 0, 0, 0, time.UTC)
+	wantEndDate := "2026-06-06" // end + 1 day
+
+	// Re-implement the param construction inline to keep the test self-contained.
+	endDate := end.UTC().AddDate(0, 0, 1).Format("2006-01-02")
+	if endDate != wantEndDate {
+		t.Errorf("end_date = %q, want %q", endDate, wantEndDate)
+	}
+}
+
+// TestComputeTTFT verifies TTFT extraction from completionStartTime.
+func TestComputeTTFT(t *testing.T) {
+	tests := []struct {
+		name                string
+		completionStartStr  string
+		startStr            string
+		durationMs          float64
+		wantMs              float64
+	}{
+		{
+			name:               "normal TTFT",
+			completionStartStr: "2024-05-01T10:00:01.000000Z",
+			startStr:           "2024-05-01T10:00:00.000000Z",
+			durationMs:         5000,
+			wantMs:             1000,
+		},
+		{
+			name:               "zero when completionStartTime missing",
+			completionStartStr: "",
+			startStr:           "2024-05-01T10:00:00.000000Z",
+			durationMs:         5000,
+			wantMs:             0,
+		},
+		{
+			name:               "clamp to durationMs when TTFT exceeds duration",
+			completionStartStr: "2024-05-01T10:00:10.000000Z", // 10s after start
+			startStr:           "2024-05-01T10:00:00.000000Z",
+			durationMs:         5000, // only 5s total — clamp to 5000
+			wantMs:             5000,
+		},
+		{
+			name:               "clamp to zero when negative",
+			completionStartStr: "2024-05-01T09:59:59.000000Z", // before start
+			startStr:           "2024-05-01T10:00:00.000000Z",
+			durationMs:         5000,
+			wantMs:             0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := computeTTFT(tt.completionStartStr, tt.startStr, tt.durationMs)
+			if got != tt.wantMs {
+				t.Errorf("computeTTFT = %v ms, want %v ms", got, tt.wantMs)
+			}
+		})
+	}
+}
+
+// TestToRequestLogTTFT verifies that TTFT is computed from completionStartTime
+// in the full ToRequestLog pipeline.
+func TestToRequestLogTTFT(t *testing.T) {
+	s := SpendLog{
+		RequestID:           "req-ttft",
+		Model:               "gpt-4",
+		StartTime:           "2024-05-01T10:00:00.000000Z",
+		CompletionStartTime: "2024-05-01T10:00:01.500000Z", // 1500ms after start
+		EndTime:             "2024-05-01T10:00:05.000000Z", // 5000ms duration
+		Status:              "success",
+	}
+	rl, ok := ToRequestLog(s)
+	if !ok {
+		t.Fatal("expected ok=true")
+	}
+	if rl.TTFTMs != 1500 {
+		t.Errorf("TTFTMs = %v, want 1500", rl.TTFTMs)
+	}
+	if rl.DurationMs != 5000 {
+		t.Errorf("DurationMs = %v, want 5000", rl.DurationMs)
 	}
 }

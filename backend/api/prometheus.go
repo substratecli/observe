@@ -89,6 +89,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/tps", h.handleTPS)
 	mux.HandleFunc("GET /api/models", h.handleModels)
 	mux.HandleFunc("GET /api/models/rollup", h.handleModelsRollup)
+	mux.HandleFunc("GET /api/models/timeseries", h.handleModelsTimeseries)
+	mux.HandleFunc("GET /api/costs/summary", h.handleCostsSummary)
 	mux.HandleFunc("GET /api/requests", h.handleRequests)
 	mux.HandleFunc("GET /api/histogram", h.handleHistogram)
 	mux.HandleFunc("GET /api/heatmap", h.handleHeatmap)

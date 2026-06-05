@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"time"
 
@@ -78,20 +77,16 @@ func (h *Handler) handleGetTools(w http.ResponseWriter, r *http.Request) {
 
 func computeToolTotals(entries []db.ToolAnalyticsEntry) toolTotals {
 	var t toolTotals
+	var totalErrors int
 	for _, e := range entries {
 		t.CallCount += e.CallCount
 		t.TotalTokens += e.TotalTokensUsed
-		t.ErrorRate += float64(e.Errors) / float64(max(e.CallCount, 1))
+		totalErrors += e.Errors
+		t.AvgLatency += e.AvgLatencyMs * float64(e.CallCount)
 	}
-	if len(entries) > 0 {
-		t.AvgLatency = 0
-		for _, e := range entries {
-			t.AvgLatency += e.AvgLatencyMs * float64(e.CallCount)
-		}
-		if t.CallCount > 0 {
-			t.AvgLatency /= float64(t.CallCount)
-		}
-		t.ErrorRate = math.Round(t.ErrorRate*100) / 100
+	if t.CallCount > 0 {
+		t.AvgLatency /= float64(t.CallCount)
+		t.ErrorRate = float64(totalErrors) / float64(t.CallCount)
 	}
 	return t
 }

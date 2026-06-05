@@ -5,15 +5,20 @@
    "avoided spend" savings callout, a consumption-over-time
    TimeChart, and a per-model cost Table. Colours/fonts flow from
    the design tokens — no hardcoded hex.
+
+   Real data from GET /costs/summary; falls back to mock when
+   backend is unavailable or no data exists for the window.
    ============================================================ */
-import { useMemo, type CSSProperties, type ReactNode } from 'react';
-import { CC, FONT } from '../lib/tokens';
+import { useState, useEffect, useMemo, type CSSProperties, type ReactNode } from 'react';
+import { CC, FONT, MODEL_COLORS } from '../lib/tokens';
 import { fmtNum } from '../lib/format';
+import { api, type CostSummary } from '../lib/api';
 import OBS, { type RangeKey, type ModelStat, type SeriesPoint } from '../lib/mockData';
 import { useApp } from '../app/AppContext';
 import { Eyebrow, Panel, Table, ModelDot } from '../components';
 import { TimeChart, BarRow } from '../components/charts';
 import type { TimePoint } from '../components/charts';
+import MockBadge from '../components/states/MockBadge';
 
 /* ---- shared table cell styles (mirrors the prototype's td/tdMono) ---- */
 const td: CSSProperties = {
@@ -69,40 +74,113 @@ interface KpiItem {
   sub: string;
 }
 
-const MONTH_MULT: Record<RangeKey, number> = { '1h': 720, '24h': 30, '7d': 4.3, '30d': 1 };
-
 export default function CostsScreen() {
   const { range } = useApp();
-  const series: SeriesPoint[] = OBS.buildSeries(range);
-  const s = OBS.summary(range);
-  const models = useMemo<ModelStat[]>(
+
+  // ---- real data from API ---
+  const [costData, setCostData] = useState<CostSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [apiError, setApiError] = useState<unknown>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setApiError(null);
+
+    api.costsSummary(range).then((data) => {
+      if (cancelled) return;
+      setCostData(data);
+      setLoading(false);
+    }).catch((err: unknown) => {
+      if (cancelled) return;
+      console.warn('CostsScreen: failed to load real data, falling back to mock', err);
+      setApiError(err);
+      setLoading(false);
+    });
+
+    return () => { cancelled = true; };
+  }, [range]);
+
+  // ---- mock data (fallback) ---
+  const mockSeries: SeriesPoint[] = OBS.buildSeries(range);
+  const mockSummary = OBS.summary(range);
+  const mockModels = useMemo<ModelStat[]>(
     () => OBS.modelStats(range).sort((a, b) => b.cost - a.cost),
     [range],
   );
-  const maxCost = Math.max(...models.map((m) => m.cost), 0.01);
 
-  // local economics: electricity + amortized hardware
-  const kwh = (s.tokensTotal / 1e6) * 0.31; // kWh per M tokens
-  const gpuHours = series.length * (OBS.RANGES[range].stepMs / 3.6e6) * 0.72;
-  const cloudEquiv = (s.tokensTotal / 1e6) * 3.1; // equivalent hosted API cost
-  const saved = cloudEquiv - s.cost;
-  const monthMult = MONTH_MULT[range];
+  const isRealMode = !apiError && !loading && costData !== null && (costData.totalReqs > 0 || costData.totalSpend > 0);
+
+  // ---- derived values (real or mock) ---
+  const totalSpend = isRealMode ? costData!.totalSpend : mockSummary.cost;
+  const totalTokensIn = isRealMode ? costData!.tokensIn : mockSummary.tokensIn;
+  const totalTokensOut = isRealMode ? costData!.tokensOut : mockSummary.tokensOut;
+  const totalTokens = totalTokensIn + totalTokensOut;
+  const maxCost = isRealMode
+    ? Math.max(...(costData!.models.map(m => m.spend)), 0.01)
+    : Math.max(...mockModels.map(m => m.cost), 0.01);
+
+  const monthMult: Record<RangeKey, number> = { '1h': 720, '24h': 30, '7d': 4.3, '30d': 1 };
+  const kwh = (totalTokens / 1e6) * 0.31;
+  const gpuHours = (isRealMode ? costData!.timeSeries.length : mockSeries.length) * (OBS.RANGES[range].stepMs / 3.6e6) * 0.72;
+  const cloudEquiv = (totalTokens / 1e6) * 3.1;
+  const saved = cloudEquiv - totalSpend;
 
   const kpis: KpiItem[] = [
-    { label: 'consumption', value: '$' + s.cost.toFixed(2), sub: OBS.RANGES[range].label },
+    { label: 'consumption', value: '$' + totalSpend.toFixed(2), sub: OBS.RANGES[range].label },
     {
       label: 'blended rate',
-      value: '$' + (s.cost / (s.tokensTotal / 1e6) || 0).toFixed(2),
+      value: '$' + (totalSpend / (totalTokens / 1e6) || 0).toFixed(2),
       sub: 'per M tokens',
     },
     { label: 'energy', value: kwh.toFixed(1), unit: 'kWh', sub: gpuHours.toFixed(0) + ' gpu-hours' },
-    { label: 'projected / mo', value: '$' + (s.cost * monthMult).toFixed(0), sub: 'at current rate' },
+    { label: 'projected / mo', value: '$' + (totalSpend * monthMult[range]).toFixed(0), sub: 'at current rate' },
   ];
 
-  const chartData: TimePoint[] = series.map((p) => ({ t: p.t, cost: p.cost }));
+  // Chart data: real time-series or mock
+  const chartData: TimePoint[] = isRealMode
+    ? costData!.timeSeries.map(p => ({ t: p.t * 1000, cost: p.spend } as TimePoint))
+    : mockSeries.map(p => ({ t: p.t, cost: p.cost } as TimePoint));
+
+  // Per-model table rows
+  interface ModelRow {
+    key: string;
+    color: string;
+    name: string;
+    sub: string | undefined;
+    tokens: number;
+    cost: number;
+  }
+  const modelRows: ModelRow[] = isRealMode
+    ? costData!.models.map((m, idx) => ({
+        key: m.model,
+        color: MODEL_COLORS[idx % MODEL_COLORS.length],
+        name: m.model,
+        sub: undefined,
+        tokens: m.tokensIn + m.tokensOut,
+        cost: m.spend,
+      }))
+    : mockModels.map(m => ({
+        key: m.id,
+        color: m.color,
+        name: `${m.name} ${m.params}`,
+        sub: m.quant,
+        tokens: m.tokensIn + m.tokensOut,
+        cost: m.cost,
+      }));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+      {/* mock/fallback notice */}
+      {!isRealMode && !loading && (
+        <div role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '12px 16px', background: CC.ink2, borderLeft: `3px solid ${CC.amber}`, border: `1px solid ${CC.ruleSoft}`, borderLeftWidth: 3, borderLeftColor: CC.amber }}>
+          <MockBadge title="placeholder data" style={{ marginTop: 2 }} />
+          <span style={{ fontFamily: FONT.mono, fontSize: 11.5, color: CC.frostSoft }}>
+            {apiError ? 'Could not reach the backend — showing placeholder cost data.' : 'No cost data found for this time range. Showing placeholder data.'}
+          </span>
+        </div>
+      )}
+
       <div
         style={{
           display: 'grid',
@@ -152,7 +230,7 @@ export default function CostsScreen() {
             local cost
           </Eyebrow>
           <div style={{ fontFamily: FONT.mono, fontSize: 24, color: CC.frost }}>
-            ${s.cost.toFixed(2)}
+            ${totalSpend.toFixed(2)}
           </div>
         </div>
         <div style={{ background: CC.ink1, padding: '18px 22px' }}>
@@ -202,20 +280,20 @@ export default function CostsScreen() {
             { label: 'cost', align: 'right' },
           ]}
         >
-          {models.map((m) => (
-            <tr key={m.id} className="obs-tr">
+          {modelRows.map((row) => (
+            <tr key={row.key} className="obs-tr">
               <td style={td}>
-                <ModelDot color={m.color} name={`${m.name} ${m.params}`} sub={m.quant} />
+                <ModelDot color={row.color} name={row.name} sub={row.sub} />
               </td>
-              <td style={{ ...tdMono, textAlign: 'right' }}>{fmtNum(m.tokensIn + m.tokensOut)}</td>
+              <td style={{ ...tdMono, textAlign: 'right' }}>{fmtNum(row.tokens)}</td>
               <td style={{ ...tdMono, textAlign: 'right', color: CC.frostFaint }}>
-                ${(m.cost / ((m.tokensIn + m.tokensOut) / 1e6) || 0).toFixed(2)}
+                ${(row.cost / ((row.tokens) / 1e6) || 0).toFixed(2)}
               </td>
               <td style={{ ...td, width: '32%' }}>
-                <BarRow value={m.cost} max={maxCost} color={m.color} />
+                <BarRow value={row.cost} max={maxCost} color={row.color} />
               </td>
               <td style={{ ...tdMono, textAlign: 'right', color: CC.frost }}>
-                ${m.cost.toFixed(2)}
+                ${row.cost.toFixed(2)}
               </td>
             </tr>
           ))}
@@ -224,3 +302,4 @@ export default function CostsScreen() {
     </div>
   );
 }
+

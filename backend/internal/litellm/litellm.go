@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -88,9 +87,10 @@ type SpendLog struct {
 	TotalTokens      json.Number `json:"total_tokens"`
 	PromptTokens     json.Number `json:"prompt_tokens"`
 	CompletionTokens json.Number `json:"completion_tokens"`
-	StartTime        string      `json:"startTime"`
-	EndTime          string      `json:"endTime"`
-	Model            string      `json:"model"`
+	StartTime            string      `json:"startTime"`
+	EndTime              string      `json:"endTime"`
+	CompletionStartTime  string      `json:"completionStartTime"`
+	Model                string      `json:"model"`
 	User             string      `json:"user"`
 	EndUser          string      `json:"end_user"`
 	Status           string      `json:"status"`
@@ -98,12 +98,13 @@ type SpendLog struct {
 	ToolCalls json.RawMessage `json:"tool_calls,omitempty"`
 }
 
-// FetchSpendLogs returns spend logs in [start,end]. LiteLLM expects YYYY-MM-DD
-// date bounds (inclusive).
+// FetchSpendLogs returns spend logs in [start,end]. LiteLLM's date filter uses
+// YYYY-MM-DD with an *exclusive* end_date (records on end_date itself are NOT
+// returned). We therefore add one day so the caller's inclusive end is covered.
 func (c *Client) FetchSpendLogs(ctx context.Context, start, end time.Time) ([]SpendLog, error) {
 	params := url.Values{}
 	params.Set("start_date", start.UTC().Format("2006-01-02"))
-	params.Set("end_date", end.UTC().Format("2006-01-02"))
+	params.Set("end_date", end.UTC().AddDate(0, 0, 1).Format("2006-01-02"))
 
 	u := c.baseURL + "/spend/logs?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -164,7 +165,7 @@ func ToRequestLog(s SpendLog) (db.RequestLog, bool) {
 		CallType:    s.CallType,
 		TokensIn:    toInt(s.PromptTokens),
 		TokensOut:   toInt(s.CompletionTokens),
-		TTFTMs:      0, // spend logs do not expose TTFT
+		TTFTMs:      computeTTFT(s.CompletionStartTime, s.StartTime, durationMs),
 		Tools:       toolsJSON,
 		ToolCallCount: toolCallCount,
 		Status:      normaliseStatus(s.Status),
@@ -173,210 +174,79 @@ func ToRequestLog(s SpendLog) (db.RequestLog, bool) {
 	}, true
 }
 
-// extractToolMetadata parses a LiteLLM tool_calls JSON array and produces an
-// aggregated JSONB payload compatible with the design-doc schema. Returns the
-// total call count and the serialized JSONB value (empty "[]" when input is nil).
+// ToolCallEntry is the canonical per-call record stored in request_logs.tools.
+// One entry per individual tool invocation. Fields unavailable from a given
+// source (e.g. spend_logs cannot provide latency) are stored as null so the
+// analytics query can distinguish "zero" from "unknown".
+type ToolCallEntry struct {
+	ToolCallID   string   `json:"tool_call_id,omitempty"`
+	Name         string   `json:"name"`
+	Source       string   `json:"source"`
+	LatencyMs    *float64 `json:"latency_ms"`
+	InputTokens  *int64   `json:"input_tokens"`
+	OutputTokens *int64   `json:"output_tokens"`
+	Status       *string  `json:"status"`
+}
+
+// extractToolMetadata parses a LiteLLM tool_calls JSON array (OpenAI format)
+// into the canonical per-call schema. Returns:
+//   - totalCalls: raw array length — always set, even when name extraction fails
+//   - JSONB: canonical []ToolCallEntry (empty array when nothing parseable)
+//
+// OpenAI format: [{id, type:"function", function:{name, arguments}}]
+// Latency, tokens, and status are unavailable from spend-logs and stored null.
 func extractToolMetadata(raw json.RawMessage) (int, json.RawMessage) {
 	if len(raw) == 0 || raw[0] != '[' {
-		return 0, []byte("[]")
+		return 0, json.RawMessage("[]")
 	}
 
-	type callMeta struct {
-		Name         string      `json:"name"`
-		InputTok     json.Number `json:"input_tokens,omitempty"`
-		OutputTok    json.Number `json:"output_tokens,omitempty"`
-		DurationMs   json.Number `json:"duration_ms,omitempty"`
-		Success      bool        `json:"success"`
-		ErrorMessage string      `json:"error_message,omitempty"`
+	var arr []map[string]interface{}
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return 0, json.RawMessage("[]")
 	}
 
-	var rawCalls []callMeta
-	if err := json.Unmarshal(raw, &rawCalls); err != nil {
-		// Fallback: treat as generic JSON array of maps (lenient extraction)
-		return extractToolMetadataLenient(raw)
-	}
+	// totalCalls always reflects the raw array length, regardless of whether
+	// names can be extracted — so the job history "tools" count is never wrong.
+	totalCalls := len(arr)
 
-	type agg struct {
-		name     string
-		calls    int
-		inputTok int64
-		outputTok int64
-		minDur   float64
-		maxDur   float64
-		sumDur   float64
-		errors   int
-	}
-
-	m := make(map[string]*agg)
-	var totalCalls int
-
-	for _, c := range rawCalls {
-		name := sanitizeToolName(c.Name)
+	entries := make([]ToolCallEntry, 0, len(arr))
+	for _, item := range arr {
+		name := extractToolName(item)
 		if name == "" {
 			continue
 		}
-		totalCalls++
-
-		a, ok := m[name]
-		if !ok {
-			a = &agg{name: name, minDur: 1e9, maxDur: -1}
-			m[name] = a
-		}
-		a.calls++
-
-		inputTok := toInt(c.InputTok)
-		outputTok := toInt(c.OutputTok)
-		a.inputTok += inputTok
-		a.outputTok += outputTok
-
-		durMs := 0.0
-		if c.DurationMs != "" {
-			durMs = float64(toInt(c.DurationMs))
-		}
-		if durMs < a.minDur {
-			a.minDur = durMs
-		}
-		if durMs > a.maxDur {
-			a.maxDur = durMs
-		}
-		a.sumDur += durMs
-
-		if !c.Success || len(c.ErrorMessage) > 0 {
-			a.errors++
-		}
-	}
-
-	type toolEntry struct {
-		Name         string   `json:"name"`
-		CallCount    int      `json:"call_count"`
-		AvgInputTok  int64    `json:"avg_input_tok"`
-		AvgOutputTok int64    `json:"avg_output_tok"`
-		AvgLatencyMs float64  `json:"avg_latency_ms"`
-		MinLatencyMs float64  `json:"min_latency_ms"`
-		MaxLatencyMs float64  `json:"max_latency_ms"`
-		Errors       int      `json:"errors"`
-	}
-
-	if len(m) == 0 {
-		return totalCalls, []byte("[]")
-	}
-
-	entries := make([]toolEntry, 0, len(m))
-	for _, a := range m {
-		e := toolEntry{
-			Name:         a.name,
-			CallCount:    a.calls,
-			AvgInputTok:  a.inputTok / int64(a.calls),
-			AvgOutputTok: a.outputTok / int64(a.calls),
-			AvgLatencyMs: math.Round(a.sumDur/float64(a.calls)*100) / 100,
-			MinLatencyMs: a.minDur,
-			MaxLatencyMs: a.maxDur,
-			Errors:       a.errors,
-		}
-		entries = append(entries, e)
+		id, _ := item["id"].(string)
+		entries = append(entries, ToolCallEntry{
+			ToolCallID:   id,
+			Name:         name,
+			Source:       "spend_logs",
+			LatencyMs:    nil,
+			InputTokens:  nil,
+			OutputTokens: nil,
+			Status:       nil,
+		})
 	}
 
 	data, err := json.Marshal(entries)
 	if err != nil {
-		return totalCalls, []byte("[]")
+		return totalCalls, json.RawMessage("[]")
 	}
 	return totalCalls, data
 }
 
-// extractToolMetadataLenient handles tool_calls JSON that doesn't match the typed struct.
-func extractToolMetadataLenient(raw json.RawMessage) (int, json.RawMessage) {
-	var arr []map[string]interface{}
-	if err := json.Unmarshal(raw, &arr); err != nil {
-		return 0, []byte("[]")
-	}
-
-	type agg struct {
-		name     string
-		calls    int
-		inputTok int64
-		outputTok int64
-		minDur   float64
-		maxDur   float64
-		sumDur   float64
-		errors   int
-	}
-
-	m := make(map[string]*agg)
-	var totalCalls int
-
-	for _, item := range arr {
-		name, _ := item["name"].(string)
-		if name == "" {
-			continue
-		}
-		totalCalls++
-
-		a, ok := m[name]
-		if !ok {
-			a = &agg{name: name, minDur: 1e9, maxDur: -1}
-			m[name] = a
-		}
-		a.calls++
-
-		if t, ok := item["input_tokens"].(float64); ok {
-			a.inputTok += int64(t)
-		}
-		if t, ok := item["output_tokens"].(float64); ok {
-			a.outputTok += int64(t)
-		}
-
-		durMs := 0.0
-		if d, ok := item["duration_ms"].(float64); ok {
-			durMs = d
-		}
-		if durMs < a.minDur {
-			a.minDur = durMs
-		}
-		if durMs > a.maxDur {
-			a.maxDur = durMs
-		}
-		a.sumDur += durMs
-
-		if status, ok := item["status"].(string); ok && (status == "error" || status == "failed") {
-			a.errors++
+// extractToolName resolves the tool name from an OpenAI-format tool call map.
+// Primary:  function.name  (standard OpenAI tool_calls: {type:"function", function:{name,...}})
+// Fallback: top-level name (non-standard / custom callback formats)
+func extractToolName(item map[string]interface{}) string {
+	if fn, ok := item["function"].(map[string]interface{}); ok {
+		if name, ok := fn["name"].(string); ok {
+			return sanitizeToolName(name)
 		}
 	}
-
-	type toolEntry struct {
-		Name         string   `json:"name"`
-		CallCount    int      `json:"call_count"`
-		AvgInputTok  int64    `json:"avg_input_tok"`
-		AvgOutputTok int64    `json:"avg_output_tok"`
-		AvgLatencyMs float64  `json:"avg_latency_ms"`
-		MinLatencyMs float64  `json:"min_latency_ms"`
-		MaxLatencyMs float64  `json:"max_latency_ms"`
-		Errors       int      `json:"errors"`
+	if name, ok := item["name"].(string); ok {
+		return sanitizeToolName(name)
 	}
-
-	if len(m) == 0 {
-		return totalCalls, []byte("[]")
-	}
-
-	entries := make([]toolEntry, 0, len(m))
-	for _, a := range m {
-		e := toolEntry{
-			Name:         a.name,
-			CallCount:    a.calls,
-			AvgInputTok:  a.inputTok / int64(a.calls),
-			AvgOutputTok: a.outputTok / int64(a.calls),
-			AvgLatencyMs: math.Round(a.sumDur/float64(a.calls)*100) / 100,
-			MinLatencyMs: a.minDur,
-			MaxLatencyMs: a.maxDur,
-			Errors:       a.errors,
-		}
-		entries = append(entries, e)
-	}
-
-	data, err := json.Marshal(entries)
-	if err != nil {
-		return totalCalls, []byte("[]")
-	}
-	return totalCalls, data
+	return ""
 }
 
 // sanitizeToolName ensures the tool name is safe for JSON keys and DB storage.
@@ -393,9 +263,11 @@ func sanitizeToolName(name string) string {
 	return name
 }
 
-// ---- helpers --------------------------------------------------------------
-// spend logs and upserts them. It runs until ctx is cancelled. A nil/disabled
-// store causes it to log and return without starting.
+// ---- Poller ---------------------------------------------------------------
+
+// StartPoller polls LiteLLM's /spend/logs endpoint on interval and upserts
+// results into the store. It runs until ctx is cancelled. A nil/disabled store
+// causes it to log and return without starting.
 func StartPoller(ctx context.Context, c *Client, store *db.Store, interval time.Duration) {
 	if store == nil || !store.Enabled() {
 		log.Println("LiteLLM poller: store disabled; not starting")
@@ -422,13 +294,22 @@ func StartPoller(ctx context.Context, c *Client, store *db.Store, interval time.
 	}()
 }
 
+// pollOnce fetches one window of spend logs and upserts them. The window is
+// determined from the durable poll cursor stored in litellm_poll_state:
+//   - cursor exists: start = cursor - 1h overlap (catches late-arriving records)
+//   - no cursor:     start = now - 24h (first run bootstrap)
+//
+// The cursor is advanced to end only after a successful upsert, so a crashed
+// poll leaves the cursor at the last good position and retries automatically.
 func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 	end := time.Now().UTC()
+
+	// Determine start from durable cursor, falling back to 24h bootstrap.
 	start := end.Add(-24 * time.Hour)
-	if latest, err := store.LatestRequestLogTs(ctx); err == nil && !latest.IsZero() {
-		// Re-fetch from an hour before the latest stored row to capture
-		// same-record updates, but never widen the default 24h window.
-		if d := latest.Add(-1 * time.Hour); !d.Before(start) {
+	if cursor, err := store.GetPollCursor(ctx); err == nil && !cursor.IsZero() {
+		// Re-fetch from 1h before the cursor to capture late-arriving records,
+		// but never widen beyond the default 24h bootstrap window.
+		if d := cursor.Add(-1 * time.Hour); d.After(start) {
 			start = d
 		}
 	}
@@ -438,25 +319,37 @@ func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 		log.Printf("LiteLLM poller: fetch failed: %v", err)
 		return
 	}
-	log.Printf("LiteLLM poller: fetched %d spend logs (%s to %s)", len(logs), start.Format("2006-01-02"), end.Format("2006-01-02"))
+	log.Printf("LiteLLM poller: fetched %d spend logs (%s to %s)",
+		len(logs), start.Format("2006-01-02"), end.Format("2006-01-02"))
 
 	out := make([]db.RequestLog, 0, len(logs))
 	for _, l := range logs {
 		if rl, ok := ToRequestLog(l); ok {
 			out = append(out, rl)
 		} else {
-			log.Printf("LiteLLM poller: skipped SpendLog request_id=%q model=%q startTime=%q", l.RequestID, l.Model, l.StartTime)
+			log.Printf("LiteLLM poller: skipped SpendLog request_id=%q model=%q startTime=%q",
+				l.RequestID, l.Model, l.StartTime)
 		}
 	}
+
 	if len(out) == 0 {
 		log.Printf("LiteLLM poller: no valid logs to upsert (fetched %d)", len(logs))
+		// Advance the cursor even on an empty window so we don't keep
+		// re-fetching the same empty range on every tick.
+		_ = store.SetPollCursor(ctx, end)
 		return
 	}
+
 	if err := store.UpsertRequestLogs(ctx, out); err != nil {
 		log.Printf("LiteLLM poller: upsert failed: %v", err)
 		return
 	}
 	log.Printf("LiteLLM poller: upserted %d request log(s)", len(out))
+
+	// Advance cursor only after a successful upsert.
+	if err := store.SetPollCursor(ctx, end); err != nil {
+		log.Printf("LiteLLM poller: failed to advance cursor: %v", err)
+	}
 }
 
 // ---- helpers --------------------------------------------------------------
@@ -513,4 +406,23 @@ func normaliseStatus(s string) string {
 	default:
 		return "ok"
 	}
+}
+
+// computeTTFT returns TTFT in milliseconds from LiteLLM spend-log timestamps.
+// completionStartTime is when the first token arrived; startTime is request start.
+// Result is clamped to [0, durationMs] to guard against malformed timestamps.
+func computeTTFT(completionStartStr, startStr string, durationMs float64) float64 {
+	completionT := parseTime(completionStartStr)
+	startT := parseTime(startStr)
+	if completionT.IsZero() || startT.IsZero() {
+		return 0
+	}
+	ttft := float64(completionT.Sub(startT).Milliseconds())
+	if ttft < 0 {
+		return 0
+	}
+	if durationMs > 0 && ttft > durationMs {
+		return durationMs
+	}
+	return ttft
 }

@@ -22,14 +22,14 @@ interface NavGroup {
 }
 
 const GROUPS: ReadonlyArray<NavGroup> = [
-  { h: 'monitor', items: [['overview', 'Overview'], ['live', 'Live stream']] },
+  { h: 'monitor', items: [['overview', 'Overview'], ['live', 'Live Stream']] },
   {
     h: 'analyze',
-    items: [['models', 'Models'], ['jobs', 'Job history'], ['tools', 'Tool usage']],
+    items: [['models', 'Models'], ['jobs', 'Job History'], ['tools', 'Tool Usage']],
   },
   {
     h: 'account',
-    items: [['costs', 'Costs & consumption'], ['settings', 'Config & changes']],
+    items: [['costs', 'Costs & Consumption'], ['settings', 'Config & Changes']],
   },
 ];
 
