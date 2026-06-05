@@ -343,7 +343,8 @@ func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 	}
 
 	if len(out) == 0 {
-		log.Printf("LiteLLM poller: no valid logs to upsert (fetched %d)", len(allLogs))
+		log.Printf("LiteLLM poller: no new logs since %s (fetched %d total, all older)",
+			cutoff.Format("2006-01-02T15:04:05"), len(allLogs))
 		// Advance the cursor even on an empty window so we don't keep
 		// re-fetching the same empty range on every tick.
 		_ = store.SetPollCursor(ctx, end)
