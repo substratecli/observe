@@ -24,6 +24,9 @@ litellm_settings:
   # dashboard) can chart throughput, latency, tokens, and error rate.
   success_callback: ["prometheus"]
   failure_callback: ["prometheus"]
+  # Substrate Observe tool-call capture callback. substrate_callback.py is
+  # mounted at /app/substrate_callback.py (see docker-compose.yml volumes).
+  callbacks: ["substrate_callback.SubstrateCallbackHandler"]
 
 # Database persistence settings — required for /spend/logs API and Observe
 # spend-logs poller to capture request data in PostgreSQL.

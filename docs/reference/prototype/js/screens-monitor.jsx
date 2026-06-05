@@ -25,7 +25,7 @@ function OverviewScreen({ range, onDrill }) {
   const series = OBS.buildSeries(range);
   const s = OBS.summary(range);
   const models = OBS.modelStats(range).sort((a, b) => b.requests - a.requests);
-  const jobs = React.useMemo(() => OBS.recentJobs(6), [range]);
+  const sessions = React.useMemo(() => OBS.recentSessions(6), [range]);
   const maxReq = Math.max(...models.map((m) => m.requests), 1);
 
   const kpis = [
@@ -86,14 +86,14 @@ function OverviewScreen({ range, onDrill }) {
         <Panel title="time to first token — distribution">
           <Histogram bins={OBS.ttftHistogram(range)} height={186} />
         </Panel>
-        <Panel title="recent jobs" right={<button onClick={() => onDrill("jobs")} style={linkBtn}>job history →</button>} pad={0}>
-          <Table head={[{ label: "job" }, { label: "model" }, { label: "t/s", align: "right" }, { label: "status", align: "right" }]}>
-            {jobs.map((j) => (
-              <tr key={j.id} className="obs-tr" onClick={() => onDrill("jobs", j)} style={{ cursor: "pointer" }}>
-                <td style={tdMono}>{j.id}</td>
-                <td style={td}><ModelDot color={j.color} name={j.modelName} /></td>
-                <td style={{ ...tdMono, textAlign: "right" }}>{j.tps}</td>
-                <td style={{ ...td, textAlign: "right" }}><Status s={j.status} /></td>
+        <Panel title="recent sessions" right={<button onClick={() => onDrill("sessions")} style={linkBtn}>session history →</button>} pad={0}>
+          <Table head={[{ label: "session" }, { label: "client" }, { label: "turns", align: "right" }, { label: "status", align: "right" }]}>
+            {sessions.map((s) => (
+              <tr key={s.id} className="obs-tr" onClick={() => onDrill("sessions", s.id)} style={{ cursor: "pointer" }}>
+                <td style={tdMono}>{s.id}</td>
+                <td style={td}><ModelDot color={s.color} name={s.client} sub={s.primaryModel} /></td>
+                <td style={{ ...tdMono, textAlign: "right" }}>{s.turns}</td>
+                <td style={{ ...td, textAlign: "right" }}><Status s={s.status} /></td>
               </tr>
             ))}
           </Table>
