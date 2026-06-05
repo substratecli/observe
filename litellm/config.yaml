@@ -22,11 +22,11 @@ model_list:
 litellm_settings:
   # Emit litellm_* metrics on success AND failure so Prometheus (and the Observe
   # dashboard) can chart throughput, latency, tokens, and error rate.
-  success_callback: ["prometheus"]
+  # SubstrateCallbackHandler ships tool-call data to the Observe webhook on
+  # success; it only fires for successful completions so failure_callback is
+  # intentionally prometheus-only.
+  success_callback: ["prometheus", "substrate_callback.SubstrateCallbackHandler"]
   failure_callback: ["prometheus"]
-  # Substrate Observe tool-call capture callback. substrate_callback.py is
-  # mounted at /app/substrate_callback.py (see docker-compose.yml volumes).
-  callbacks: ["substrate_callback.SubstrateCallbackHandler"]
 
 # Database persistence settings — required for /spend/logs API and Observe
 # spend-logs poller to capture request data in PostgreSQL.
