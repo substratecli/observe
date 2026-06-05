@@ -13,7 +13,7 @@ import MockBadge from '../components/states/MockBadge';
 import { CC, FONT } from '../lib/tokens';
 import { fmtInt } from '../lib/format';
 import { MODELS, type Job } from '../lib/mockData';
-
+import { api } from '../lib/api';
 
 /** One real sample derived from a short-window /api/summary poll. */
 interface LiveSample {
