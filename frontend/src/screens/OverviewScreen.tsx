@@ -27,17 +27,10 @@ import {
 import type { FmtTime, TimePoint } from '../components/charts';
 import { CC, FONT } from '../lib/tokens';
 import { fmtNum, fmtInt } from '../lib/format';
-import { api, matrixToPoints, type Summary as ApiSummary } from '../lib/api';
+import { api, type Summary as ApiSummary } from '../lib/api';
 import { useAsync } from '../lib/useAsync';
-import OBS, { type SeriesPoint, type Summary, type ModelStat, type Job, type RangeKey } from '../lib/mockData';
-
-/* Down-sample a series key to at most `n` points for KPI sparklines. */
-function sparkOf(series: SeriesPoint[], key: keyof SeriesPoint, n = 28): number[] {
-  const arr = series.map((p) => p[key]);
-  if (arr.length <= n) return arr;
-  const step = arr.length / n;
-  return Array.from({ length: n }, (_, i) => arr[Math.floor(i * step)]);
-}
+import OBS, { type RangeKey } from '../lib/mockData';
+import { colorForModel, rowToJob } from '../lib/jobUtils';
 
 interface SectionHeadProps {
   num: string;
@@ -136,26 +129,11 @@ export default function OverviewScreen() {
   // the line below it (and the throughput KPI, which reads sum.data.tps).
   const tps = useAsync((signal) => api.tps(range, { signal }), [range]);
 
-  // Real token throughput: input + output summed series, aligned by timestamp
-  // (both queries share the same step grid; a union keeps points even if one
-  // side is momentarily sparse, defaulting the missing value to 0).
+  // Token throughput from PostgreSQL: aggregate across all models for the window.
   const tokens = useAsync(async (signal) => {
-    const [inp, out] = await Promise.all([
-      api.metrics('input_tokens', range, undefined, { agg: 'sum', signal }),
-      api.metrics('output_tokens', range, undefined, { agg: 'sum', signal }),
-    ]);
-    // Guard against empty/undefined result arrays (no data from Prometheus).
-    if (!inp.data.result?.[0] || !out.data.result?.[0]) return [];
-    const byT = new Map<number, { t: number; tokensIn: number; tokensOut: number }>();
-    for (const [t, v] of matrixToPoints(inp.data.result[0])) {
-      byT.set(t, { t, tokensIn: v, tokensOut: 0 });
-    }
-    for (const [t, v] of matrixToPoints(out.data.result[0])) {
-      const e = byT.get(t);
-      if (e) e.tokensOut = v;
-      else byT.set(t, { t, tokensIn: 0, tokensOut: v });
-    }
-    return [...byT.values()].sort((a, b) => a.t - b.t);
+    const ts = await api.modelsTimeseries('', range, { signal });
+    if (!ts.points || ts.points.length < 2) return [];
+    return ts.points.map((p) => ({ t: p.t, tokensIn: p.tokensIn, tokensOut: p.tokensOut }));
   }, [range]);
 
   // Real TTFT histogram: convert native seconds boundaries to milliseconds.
@@ -175,11 +153,14 @@ export default function OverviewScreen() {
     return grid.map((row) => row.map((v) => v / max));
   }, [range]);
 
-  const series: SeriesPoint[] = OBS.buildSeries(range);
-  const s: Summary = OBS.summary(range);
-  const models: ModelStat[] = OBS.modelStats(range).sort((a, b) => b.requests - a.requests);
-  const jobs: Job[] = useMemo(() => OBS.recentJobs(6), [range]);
-  const maxReq = Math.max(...models.map((m) => m.requests), 1);
+  // Real per-model rollups for the load distribution panel.
+  const rollup = useAsync((signal) => api.modelsRollup(range, { signal }), [range]);
+
+  // Real recent request log for the recent jobs panel.
+  const recentReqs = useAsync(
+    (signal) => api.requests({ range, limit: 6, signal }),
+    [range],
+  );
 
   // Bridge the mock data's RangeKey-typed formatter to the chart's wider FmtTime.
   const fmtX: FmtTime = (t, r) => OBS.fmtTime(t, r as RangeKey);
@@ -231,13 +212,9 @@ export default function OverviewScreen() {
       value: (d) => (d.errRate * 100).toFixed(2),
     },
     {
-      kind: 'mock',
+      kind: 'real',
       label: 'tool calls',
-      value: fmtInt(s.toolCalls),
-      delta: s.deltas.toolCalls,
-      goodUp: true,
-      spark: sparkOf(series, 'toolCalls'),
-      reason: 'tool-call instrumentation is not wired yet',
+      value: (d) => fmtInt(d.toolCalls ?? 0),
     },
     {
       kind: 'real',
@@ -357,40 +334,30 @@ export default function OverviewScreen() {
         <Panel
           title="model load distribution"
           right={
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-              <MockBadge title="per-model rollups need a grouped Prometheus query (not wired yet)" />
-              <button onClick={() => drill('models')} style={linkBtn}>
-                view all →
-              </button>
-            </span>
+            <button onClick={() => drill('models')} style={linkBtn}>
+              view all →
+            </button>
           }
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {models.slice(0, 6).map((m) => (
-              <div
-                key={m.id}
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '180px 1fr 64px',
-                  alignItems: 'center',
-                  gap: 14,
-                }}
-              >
-                <ModelDot color={m.color} name={m.name} sub={m.params} />
-                <BarRow value={m.requests} max={maxReq} color={m.color} />
-                <span
-                  style={{
-                    fontFamily: FONT.mono,
-                    fontSize: 12,
-                    color: CC.frostSoft,
-                    textAlign: 'right',
-                  }}
-                >
-                  {fmtInt(m.requests)}
-                </span>
-              </div>
-            ))}
-          </div>
+          <DataState status={rollup.status} data={rollup.data} error={rollup.error}
+            onRetry={rollup.reload} isEmpty={(d) => d.length === 0} minHeight={140}>
+            {(rows) => {
+              const maxReq = Math.max(...rows.map((m) => m.requests), 1);
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  {rows.slice(0, 6).map((m) => (
+                    <div key={m.model} style={{ display: 'grid', gridTemplateColumns: '180px 1fr 64px', alignItems: 'center', gap: 14 }}>
+                      <ModelDot color={colorForModel(m.model)} name={m.model} />
+                      <BarRow value={Number(m.requests)} max={Number(maxReq)} color={colorForModel(m.model)} />
+                      <span style={{ fontFamily: FONT.mono, fontSize: 12, color: CC.frostSoft, textAlign: 'right' }}>
+                        {fmtInt(Number(m.requests))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            }}
+          </DataState>
         </Panel>
         <Panel title="request volume — 7d × 24h">
           <DataState
@@ -422,41 +389,31 @@ export default function OverviewScreen() {
         <Panel
           title="recent jobs"
           right={
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-              <MockBadge title="per-request job logs come from LiteLLM spend-logs, not Prometheus" />
-              <button onClick={() => drill('jobs')} style={linkBtn}>
-                job history →
-              </button>
-            </span>
+            <button onClick={() => drill('jobs')} style={linkBtn}>
+              job history →
+            </button>
           }
           pad={0}
         >
-          <Table
-            head={[
-              { label: 'job' },
-              { label: 'model' },
-              { label: 't/s', align: 'right' },
-              { label: 'status', align: 'right' },
-            ]}
-          >
-            {jobs.map((j) => (
-              <tr
-                key={j.id}
-                className="obs-tr"
-                onClick={() => drill('jobs', j)}
-                style={{ cursor: 'pointer' }}
-              >
-                <td style={tdMono}>{j.id}</td>
-                <td style={td}>
-                  <ModelDot color={j.color} name={j.modelName} />
-                </td>
-                <td style={{ ...tdMono, textAlign: 'right' }}>{j.tps}</td>
-                <td style={{ ...td, textAlign: 'right' }}>
-                  <Status s={j.status} />
-                </td>
-              </tr>
-            ))}
-          </Table>
+          <DataState status={recentReqs.status} data={recentReqs.data}
+            error={recentReqs.error} onRetry={recentReqs.reload}
+            isEmpty={(d) => d.requests.length === 0} minHeight={120}>
+            {(page) => (
+              <Table head={[{label:'job'},{label:'model'},{label:'t/s',align:'right'},{label:'status',align:'right'}]}>
+                {page.requests.map((r) => {
+                  const j = rowToJob(r);
+                  return (
+                    <tr key={j.id} className="obs-tr" onClick={() => drill('jobs', j)} style={{ cursor: 'pointer' }}>
+                      <td style={tdMono}>{j.id.slice(0, 12)}</td>
+                      <td style={td}><ModelDot color={j.color} name={j.modelName} /></td>
+                      <td style={{ ...tdMono, textAlign: 'right' }}>{j.tps}</td>
+                      <td style={{ ...td, textAlign: 'right' }}><Status s={j.status} /></td>
+                    </tr>
+                  );
+                })}
+              </Table>
+            )}
+          </DataState>
         </Panel>
       </div>
     </div>

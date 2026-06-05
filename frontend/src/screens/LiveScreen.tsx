@@ -10,10 +10,13 @@ import { useApp } from '../app/AppContext';
 import { Panel, ModelDot, LiveDot } from '../components';
 import { Sparkline } from '../components/charts';
 import MockBadge from '../components/states/MockBadge';
+import DataState from '../components/states/DataState';
 import { CC, FONT } from '../lib/tokens';
 import { fmtInt } from '../lib/format';
-import { MODELS, type Job } from '../lib/mockData';
+import { type Job } from '../lib/mockData';
 import { api } from '../lib/api';
+import { useAsync } from '../lib/useAsync';
+import { colorForModel } from '../lib/jobUtils';
 
 /** One real sample derived from a short-window /api/summary poll. */
 interface LiveSample {
@@ -82,7 +85,17 @@ export default function LiveScreen() {
     return render(v);
   };
 
-  const models = MODELS.slice(0, 4);
+  // Poll recently active models (last hour from request_logs), refreshed every 30s
+  const [activeModelsTick, setActiveModelsTick] = useState(0);
+  useEffect(() => {
+    if (!live) return;
+    const id = window.setInterval(() => setActiveModelsTick((n) => n + 1), 30_000);
+    return () => window.clearInterval(id);
+  }, [live]);
+
+  const activeModels = useAsync((signal) => {
+    return api.modelsRollup('1h', { signal });
+  }, [activeModelsTick]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
@@ -230,33 +243,29 @@ export default function LiveScreen() {
         </Panel>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <Panel
-            title="loaded models"
-            right={<MockBadge title="resident/evicted model state needs the LM Studio API" />}
+            title="recently active models"
           >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {models.map((m, i) => (
-                <div
-                  key={m.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                  }}
-                >
-                  <ModelDot color={m.color} name={m.name} sub={m.params} />
-                  <span
-                    style={{
-                      fontFamily: FONT.mono,
-                      fontSize: 11,
-                      color: i < 3 ? CC.green : CC.frostDim,
-                    }}
-                  >
-                    {i < 3 ? '● resident' : '· evicted'}
-                  </span>
+            <DataState
+              status={activeModels.status}
+              data={activeModels.data}
+              error={activeModels.error}
+              onRetry={activeModels.reload}
+              isEmpty={(d) => d.length === 0}
+              minHeight={120}
+            >
+              {(rows) => (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {rows.slice(0, 5).map((m) => (
+                    <div key={m.model} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                      <ModelDot color={colorForModel(m.model)} name={m.model} />
+                      <span style={{ fontFamily: FONT.mono, fontSize: 11, color: CC.frostSoft }}>
+                        {m.requests} req
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              )}
+            </DataState>
           </Panel>
         </div>
       </div>

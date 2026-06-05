@@ -14,8 +14,10 @@ vi.mock('../../lib/api', () => ({
     metrics: vi.fn(),
     histogram: vi.fn(),
     heatmap: vi.fn(),
+    modelsRollup: vi.fn(),
+    modelsTimeseries: vi.fn(),
+    requests: vi.fn(),
   },
-  matrixToPoints: () => [] as Array<[number, number]>,
 }));
 
 import { api } from '../../lib/api';
@@ -47,6 +49,9 @@ beforeEach(() => {
   mockApi.metrics.mockResolvedValue({ data: { resultType: 'matrix', result: [] } });
   mockApi.histogram.mockResolvedValue([]);
   mockApi.heatmap.mockResolvedValue([[0]]);
+  mockApi.modelsRollup.mockResolvedValue([]);
+  mockApi.modelsTimeseries.mockResolvedValue({ model: '', step: 60, points: [] });
+  mockApi.requests.mockResolvedValue({ requests: [], total: 0 });
 });
 
 describe('OverviewScreen tokens/sec panel', () => {

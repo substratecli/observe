@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"time"
 )
 
 // maxPlausibleTPS caps decode-rate spikes. Local model servers top out well
@@ -101,6 +102,32 @@ func (h *Handler) handleTPS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "step must be a positive integer number of seconds")
 		return
 	}
+
+	// ---- PostgreSQL path (preferred) ----------------------------------------
+	if h.store != nil && h.store.Enabled() {
+		startT := time.Unix(int64(startF), 0).UTC()
+		endT := time.Unix(int64(endF), 0).UTC()
+		buckets, err := h.store.ListTPSSeries(r.Context(), startT, endT, stepN)
+		if err == nil {
+			points := make([]tpsPoint, 0, len(buckets))
+			var totalOut, totalReqs int64
+			var totalLatMs, totalTTFTMs float64
+			for _, b := range buckets {
+				tps := decodeRate(float64(b.TokensOut), float64(b.Requests), b.LatencyMs/1000.0, b.TTFTMs/1000.0)
+				points = append(points, tpsPoint{T: b.T * 1000, TPS: tps})
+				totalOut += b.TokensOut
+				totalReqs += b.Requests
+				totalLatMs += b.LatencyMs
+				totalTTFTMs += b.TTFTMs
+			}
+			avg := decodeRate(float64(totalOut), float64(totalReqs), totalLatMs/1000.0, totalTTFTMs/1000.0)
+			writeJSON(w, http.StatusOK, tpsResponse{Avg: avg, Series: points})
+			return
+		}
+		// Fall through to Prometheus on DB error.
+	}
+
+	// ---- Prometheus fallback -------------------------------------------------
 	// The rate window must span at least two scrapes (scrape_interval = 5s) so
 	// rate() can compute; clamp it up to a sane floor otherwise.
 	rateWin := stepN
