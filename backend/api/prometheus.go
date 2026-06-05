@@ -14,7 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/substrate-observe/backend/internal/db"
+	"github.com/substrate-observe/backend/internal/litellm"
 )
 
 // metricKind distinguishes how a friendly metric maps onto PromQL (counters get
@@ -48,8 +50,10 @@ var metricMap = map[string]metricDef{
 
 // Handler bundles the dependencies for the API layer.
 type Handler struct {
-	prom  *PrometheusClient
-	store *db.Store
+	prom          *PrometheusClient
+	store         *db.Store
+	litellmClient *litellm.Client
+	dbPool        *pgxpool.Pool
 }
 
 // NewHandler builds the API handler with a Prometheus client for promURL. The
@@ -63,6 +67,17 @@ func NewHandler(promURL string) *Handler {
 // or disabled store causes those endpoints to return 503; the proxy is unaffected.
 func (h *Handler) SetStore(store *db.Store) {
 	h.store = store
+}
+
+// SetLitellmClient attaches a LiteLLM client for model-discovery and callback endpoints.
+func (h *Handler) SetLitellmClient(c *litellm.Client) {
+	h.litellmClient = c
+}
+
+// SetDBPool exposes the pgxpool to handlers that need direct SQL queries
+// (e.g., multi-source model discovery from PostgreSQL request_logs).
+func (h *Handler) SetDBPool(pool *pgxpool.Pool) {
+	h.dbPool = pool
 }
 
 // RegisterRoutes wires every endpoint onto mux. Method-specific patterns require

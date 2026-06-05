@@ -11,14 +11,15 @@ import (
 // modelRollup is one row of the per-model breakdown returned by
 // GET /api/models/rollup. ttft is seconds; errRate is a 0..1 fraction.
 type modelRollup struct {
-	Model     string  `json:"model"`
-	Requests  float64 `json:"requests"`
-	TokensIn  float64 `json:"tokensIn"`
-	TokensOut float64 `json:"tokensOut"`
-	TPS       float64 `json:"tps"`     // decode tokens/sec (same definition as summary)
-	TTFT      float64 `json:"ttft"`    // mean time-to-first-token, seconds
-	ErrRate   float64 `json:"errRate"` // failed / total, 0..1
-	Spend     float64 `json:"spend"`   // USD
+	Model       string  `json:"model"`
+	Requests    float64 `json:"requests"`
+	TokensIn    float64 `json:"tokensIn"`
+	TokensOut   float64 `json:"tokensOut"`
+	TPS         float64 `json:"tps"`     // decode tokens/sec (same definition as summary)
+	TTFT        float64 `json:"ttft"`    // mean time-to-first-token, seconds
+	ErrRate     float64 `json:"errRate"` // failed / total, 0..1
+	Spend       float64 `json:"spend"`   // USD
+	LoadPercent float64 `json:"loadPercent"` // % of total token volume (0-100)
 }
 
 // handleModelsRollup returns per-model KPI rollups over [start,end]. Every value
@@ -102,10 +103,25 @@ func (h *Handler) handleModelsRollup(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// Busiest models first; stable tiebreak on name for deterministic output.
+	// Compute token volume for each model and calculate load percentages.
+	var grandTotalTokens float64
+	for i := range rows {
+		rows[i].LoadPercent = 0 // will be calculated
+		grandTotalTokens += rows[i].TokensIn + rows[i].TokensOut
+	}
+
+	// Calculate percentage share per model based on token volume.
+	if grandTotalTokens > 0 {
+		for i := range rows {
+			modelTokens := rows[i].TokensIn + rows[i].TokensOut
+			rows[i].LoadPercent = modelTokens / grandTotalTokens * 100
+		}
+	}
+
+	// Busiest models first by load percentage; stable tiebreak on name for deterministic output.
 	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].Requests != rows[j].Requests {
-			return rows[i].Requests > rows[j].Requests
+		if rows[i].LoadPercent != rows[j].LoadPercent {
+			return rows[i].LoadPercent > rows[j].LoadPercent
 		}
 		return rows[i].Model < rows[j].Model
 	})

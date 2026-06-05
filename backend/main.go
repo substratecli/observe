@@ -38,20 +38,28 @@ func main() {
 	store := db.New(context.Background())
 	defer store.Close()
 
-	// Optionally poll LiteLLM's /spend/logs into request_logs so the Job History
-	// screen is served from our own store. No-op unless LITELLM_URL is set and
-	// the store is enabled. Tied to a cancellable context for graceful shutdown.
+	// Create LiteLLM client (shared between poller and API handler).
+	var llmClient *litellm.Client
 	pollerCtx, cancelPoller := context.WithCancel(context.Background())
 	defer cancelPoller()
+
 	if litellmURL := os.Getenv("LITELLM_URL"); litellmURL != "" {
-		client := litellm.NewClient(litellmURL, os.Getenv("LITELLM_MASTER_KEY"))
-		litellm.StartPoller(pollerCtx, client, store, 30*time.Second)
+		llmClient = litellm.NewClient(litellmURL, os.Getenv("LITELLM_MASTER_KEY"))
 		log.Printf("LiteLLM request-log poller configured for %s", litellmURL)
+		litellm.StartPoller(pollerCtx, llmClient, store, 30*time.Second)
+	} else {
+		log.Println("LITELLM_URL not set; skipping request-log poller")
 	}
 
 	// Register the thin-proxy API layer (replaces the old /api/ stub).
 	apiHandler := api.NewHandler(promURL)
 	apiHandler.SetStore(store)
+	if llmClient != nil {
+		apiHandler.SetLitellmClient(llmClient)
+	}
+	if store.Pool() != nil {
+		apiHandler.SetDBPool(store.Pool())
+	}
 	apiHandler.RegisterRoutes(mux)
 
 	// Serve React SPA from dist/ directory with client-side routing support.

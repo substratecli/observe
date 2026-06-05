@@ -106,6 +106,7 @@ export interface ModelRollup {
   ttft: number; // seconds
   errRate: number; // 0..1
   spend: number;
+  loadPercent: number; // % of total token volume (0-100)
 }
 
 // ---- Request log rows (GET /requests) -------------------------------------

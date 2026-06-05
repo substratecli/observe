@@ -123,7 +123,7 @@ func TestHandleModelsMockedProm(t *testing.T) {
 	defer srv.Close()
 
 	h := NewHandler(srv.URL)
-	req := httptest.NewRequest(http.MethodGet, "/api/models", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/models?sources=prometheus", nil)
 	rec := httptest.NewRecorder()
 	h.handleModels(rec, req)
 
@@ -135,7 +135,7 @@ func TestHandleModelsMockedProm(t *testing.T) {
 		t.Fatalf("invalid JSON: %v", err)
 	}
 	got := body["models"]
-	if len(got) != 2 || got[0] != "gpt-4o" || got[1] != "claude-sonnet" {
-		t.Errorf("models = %v", got)
+	if len(got) != 2 || got[0] != "claude-sonnet" || got[1] != "gpt-4o" {
+		t.Errorf("expected sorted [claude-sonnet, gpt-4o], got = %v", got)
 	}
 }
