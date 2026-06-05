@@ -26,6 +26,10 @@ func (h *Handler) handleHeatmap(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "end must be unix seconds")
 		return
 	}
+	if endF <= startF {
+		writeErr(w, http.StatusBadRequest, "end must be greater than start")
+		return
+	}
 
 	// ---- PostgreSQL path (preferred) ----------------------------------------
 	if h.store != nil && h.store.Enabled() {

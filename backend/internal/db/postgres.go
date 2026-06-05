@@ -716,7 +716,7 @@ func (s *Store) GetPollCursor(ctx context.Context) (time.Time, error) {
 		`SELECT last_end FROM litellm_poll_state WHERE key = $1`, pollStateKey,
 	).Scan(&t)
 	if err != nil {
-		if err.Error() == "no rows in result set" {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return time.Time{}, nil
 		}
 		return time.Time{}, err
@@ -1037,7 +1037,7 @@ func (s *Store) ListSummary(ctx context.Context, start, end time.Time) (SummaryR
 			COALESCE(SUM(duration_ms), 0.0),
 			COALESCE(SUM(ttft_ms) FILTER (WHERE ttft_ms > 0), 0.0)
 		FROM request_logs
-		WHERE ts >= $1 AND ts <= $2`, start, end).Scan(
+		WHERE ts >= $1 AND ts < $2`, start, end).Scan(
 		&r.TokensIn, &r.TokensOut, &r.Requests, &r.Errors,
 		&r.AvgTTFTMs, &r.Spend, &r.ToolCalls,
 		&r.LatencySumMs, &r.TTFTSumMs,
@@ -1058,7 +1058,7 @@ func (s *Store) ListHeatmap(ctx context.Context, start, end time.Time) ([7][24]f
 			EXTRACT(HOUR FROM ts)::int             AS hour,
 			COUNT(*)::float8                       AS cnt
 		FROM request_logs
-		WHERE ts >= $1 AND ts <= $2
+		WHERE ts >= $1 AND ts < $2
 		GROUP BY day, hour`, start, end)
 	if err != nil {
 		return grid, err
@@ -1107,7 +1107,7 @@ func (s *Store) ListTTFTHistogram(ctx context.Context, start, end time.Time) ([]
 		) AS b(lo_ms, hi_ms)
 		LEFT JOIN request_logs r ON (
 			r.ttft_ms > 0
-			AND r.ts >= $1 AND r.ts <= $2
+			AND r.ts >= $1 AND r.ts < $2
 			AND r.ttft_ms >= b.lo_ms
 			AND (b.hi_ms IS NULL OR r.ttft_ms < b.hi_ms)
 		)
