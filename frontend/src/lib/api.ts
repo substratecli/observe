@@ -131,6 +131,34 @@ export interface RequestPage {
   total: number;
 }
 
+// ---- Tool usage analytics (Phase 5) ---------------------------------------
+
+export interface ToolAnalyticsEntry {
+  name: string;
+  callCount: number;
+  avgLatencyMs: number;
+  minLatencyMs: number;
+  maxLatencyMs: number;
+  totalTokensUsed: number;
+  errors: number;
+  successRate: number;
+}
+
+export interface ToolTotals {
+  callCount: number;
+  avgLatencyMs: number;
+  totalTokensUsed: number;
+  errorRate: number;
+}
+
+export interface ToolAnalyticsResponse {
+  from: string;
+  to: string;
+  data_source: 'captured' | 'estimated' | 'unavailable';
+  tools: ToolAnalyticsEntry[];
+  totals: ToolTotals;
+}
+
 
 // ---- API surface ----------------------------------------------------------
 
@@ -242,6 +270,14 @@ export const api = {
   ): Promise<HistogramBucket[]> {
     const win = rangeToWindow(range, opts?.nowMs);
     return getJSON(`/histogram?${histogramQuery(metric, win, labels)}`, opts?.signal);
+  },
+
+  // ---- Tool usage analytics (Phase 5) ---------------------------------------
+
+  /** Fetch tool usage analytics for a time window. Falls back to mock if DB unavailable. */
+  tools(range: RangeKey, opts?: { nowMs?: number; signal?: AbortSignal }): Promise<ToolAnalyticsResponse> {
+   const win = rangeToWindow(range, opts?.nowMs);
+   return getJSON<ToolAnalyticsResponse>(`/tools?from=${new Date(win.start * 1000).toISOString()}&to=${new Date(win.end * 1000).toISOString()}`, opts?.signal);
   },
 
   // ---- Config persistence ---------------------------------------------------

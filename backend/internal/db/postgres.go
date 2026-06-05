@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -78,7 +79,8 @@ func (s *Store) Close() {
 	}
 }
 
-// migrationStatements ensures the three tables exist. Idempotent.
+// migrationStatements ensures the three tables exist and tools column is JSONB.
+// Idempotent — safe to run on every startup.
 var migrationStatements = []string{
 	`CREATE TABLE IF NOT EXISTS dashboard_config (
 		key        TEXT PRIMARY KEY,
@@ -103,21 +105,31 @@ var migrationStatements = []string{
 		created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_config_changes_created_at ON config_changes (created_at DESC)`,
+	`DO $$ BEGIN
+		IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='tools' AND data_type!='jsonb') THEN
+			ALTER TABLE request_logs ALTER COLUMN tools TYPE JSONB USING '[]'::jsonb;
+		END IF;
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='tool_call_count') THEN
+			ALTER TABLE request_logs ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0;
+		END IF;
+	END $$`,
 	`CREATE TABLE IF NOT EXISTS request_logs (
-		id        TEXT PRIMARY KEY,
-		ts        TIMESTAMPTZ NOT NULL,
-		client    TEXT NOT NULL DEFAULT '',
-		model     TEXT NOT NULL DEFAULT '',
-		call_type TEXT NOT NULL DEFAULT '',
-		tokens_in BIGINT NOT NULL DEFAULT 0,
-		tokens_out BIGINT NOT NULL DEFAULT 0,
-		ttft_ms   DOUBLE PRECISION NOT NULL DEFAULT 0,
-		tools     INTEGER NOT NULL DEFAULT 0,
-		status    TEXT NOT NULL DEFAULT 'ok',
-		spend     DOUBLE PRECISION NOT NULL DEFAULT 0,
-		duration_ms DOUBLE PRECISION NOT NULL DEFAULT 0
+		id              TEXT PRIMARY KEY,
+		ts              TIMESTAMPTZ NOT NULL,
+		client          TEXT NOT NULL DEFAULT '',
+		model           TEXT NOT NULL DEFAULT '',
+		call_type       TEXT NOT NULL DEFAULT '',
+		tokens_in       BIGINT NOT NULL DEFAULT 0,
+		tokens_out      BIGINT NOT NULL DEFAULT 0,
+		ttft_ms         DOUBLE PRECISION NOT NULL DEFAULT 0,
+		tools           JSONB NOT NULL DEFAULT '[]'::jsonb,
+		tool_call_count INTEGER NOT NULL DEFAULT 0,
+		status          TEXT NOT NULL DEFAULT 'ok',
+		spend           DOUBLE PRECISION NOT NULL DEFAULT 0,
+		duration_ms     DOUBLE PRECISION NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_request_logs_ts ON request_logs (ts DESC)`,
+	`CREATE INDEX IF NOT EXISTS idx_request_logs_tools ON request_logs USING GIN (tools)`,
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
@@ -319,10 +331,31 @@ type RequestLog struct {
 	TokensIn     int64
 	TokensOut    int64
 	TTFTMs       float64
-	Tools        int
+	Tools        json.RawMessage
+	ToolCallCount int
 	Status       string
 	Spend        float64
 	DurationMs   float64
+}
+
+// ToolAnalyticsEntry is an aggregated tool usage entry returned by ListToolAnalytics.
+type ToolAnalyticsEntry struct {
+	Name            string  `json:"name"`
+	CallCount       int     `json:"call_count"`
+	AvgLatencyMs    float64 `json:"avg_latency_ms"`
+	MinLatencyMs    float64 `json:"min_latency_ms"`
+	MaxLatencyMs    float64 `json:"max_latency_ms"`
+	TotalTokensUsed int64   `json:"total_tokens_used"`
+	Errors          int     `json:"errors"`
+	SuccessRate     float64 `json:"success_rate"`
+}
+
+// ToolTrendPoint is an hourly data point for tool usage trend/sparkline.
+type ToolTrendPoint struct {
+	Hour      time.Time `json:"hour"`
+	ToolCalls int       `json:"tool_calls"`
+	TokensIn  int64     `json:"tokens_in"`
+	TokensOut int64     `json:"tokens_out"`
 }
 
 // RequestLogFilter narrows ListRequestLogs. Zero-value fields are ignored; a
@@ -349,17 +382,17 @@ func (s *Store) UpsertRequestLogs(ctx context.Context, logs []RequestLog) error 
 	batch := &pgx.Batch{}
 	const stmt = `
 		INSERT INTO request_logs
-			(id, ts, client, model, call_type, tokens_in, tokens_out, ttft_ms, tools, status, spend, duration_ms)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+			(id, ts, client, model, call_type, tokens_in, tokens_out, ttft_ms, tools, tool_call_count, status, spend, duration_ms)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		ON CONFLICT (id) DO UPDATE SET
 			ts = EXCLUDED.ts, client = EXCLUDED.client, model = EXCLUDED.model,
 			call_type = EXCLUDED.call_type, tokens_in = EXCLUDED.tokens_in,
 			tokens_out = EXCLUDED.tokens_out, ttft_ms = EXCLUDED.ttft_ms,
-			tools = EXCLUDED.tools, status = EXCLUDED.status,
+			tools = EXCLUDED.tools, tool_call_count = EXCLUDED.tool_call_count, status = EXCLUDED.status,
 			spend = EXCLUDED.spend, duration_ms = EXCLUDED.duration_ms`
 	for _, l := range logs {
 		batch.Queue(stmt, l.ID, l.Ts, l.Client, l.Model, l.CallType,
-			l.TokensIn, l.TokensOut, l.TTFTMs, l.Tools, l.Status, l.Spend, l.DurationMs)
+			l.TokensIn, l.TokensOut, l.TTFTMs, string(l.Tools), l.ToolCallCount, l.Status, l.Spend, l.DurationMs)
 	}
 	br := s.pool.SendBatch(ctx, batch)
 	defer br.Close()
@@ -419,7 +452,7 @@ func (s *Store) ListRequestLogs(ctx context.Context, f RequestLogFilter) ([]Requ
 	pagedArgs := append(append([]interface{}{}, args...), limit, f.Offset)
 	query := fmt.Sprintf(`
 		SELECT id, ts, client, model, call_type, tokens_in, tokens_out,
-		       ttft_ms, tools, status, spend, duration_ms
+		       ttft_ms, tools, tool_call_count, status, spend, duration_ms
 		FROM request_logs %s
 		ORDER BY ts DESC, id DESC
 		LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2)
@@ -434,7 +467,7 @@ func (s *Store) ListRequestLogs(ctx context.Context, f RequestLogFilter) ([]Requ
 	for rows.Next() {
 		var l RequestLog
 		if err := rows.Scan(&l.ID, &l.Ts, &l.Client, &l.Model, &l.CallType,
-			&l.TokensIn, &l.TokensOut, &l.TTFTMs, &l.Tools, &l.Status, &l.Spend, &l.DurationMs); err != nil {
+			&l.TokensIn, &l.TokensOut, &l.TTFTMs, (*json.RawMessage)(&l.Tools), &l.ToolCallCount, &l.Status, &l.Spend, &l.DurationMs); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, l)
@@ -456,4 +489,237 @@ func (s *Store) LatestRequestLogTs(ctx context.Context) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	return *ts, nil
+}
+
+// ListToolAnalytics returns aggregated tool usage analytics for the given time range.
+// Implements the "most-used tools this week" query pattern from the design doc:
+// SELECT jsonb_array_elements(tools) as t FROM request_logs WHERE ...
+func (s *Store) ListToolAnalytics(ctx context.Context, from, to time.Time, modelFilter string) ([]ToolAnalyticsEntry, error) {
+	if !s.Enabled() {
+		return nil, ErrUnavailable
+	}
+
+	query := `
+		WITH tool_events AS (
+			SELECT jsonb_array_elements(tools::jsonb) AS t
+			FROM request_logs
+			WHERE ts >= $1 AND ts <= $2
+		)`
+
+	if modelFilter != "" {
+		query += fmt.Sprintf(" AND model = $%d", 3)
+	} else {
+		query += fmt.Sprintf(" WHERE ts >= $1 AND ts <= $2") // restructure for no filter
+	}
+
+	// Simpler approach without conditional query: always use both params, just ignore modelFilter if empty
+	query = `
+		WITH tool_events AS (
+			SELECT jsonb_array_elements(tools::jsonb) AS t
+			FROM request_logs
+			WHERE ts >= $1 AND ts <= $2`
+
+	if modelFilter != "" {
+		query += fmt.Sprintf(" AND model = $%d", 3)
+	}
+
+	query += `
+		),
+		aggregated AS (
+			SELECT
+				t->>'name' as name,
+				COALESCE((t->>'call_count')::integer, 1) as call_count,
+				COALESCE((t->>'avg_latency_ms')::double precision, 0) as avg_latency_ms,
+				COALESCE((t->>'min_latency_ms')::double precision, 0) as min_latency_ms,
+				COALESCE((t->>'max_latency_ms')::double precision, 0) as max_latency_ms,
+				COALESCE((t->>'total_tokens_used')::bigint, 0) as total_tokens_used,
+				COALESCE((t->>'errors')::integer, 0) as errors,
+				COALESCE((t->>'success_rate')::double precision, 1.0) as success_rate
+			FROM tool_events
+		)
+		SELECT name, call_count, avg_latency_ms, min_latency_ms, max_latency_ms,
+		       total_tokens_used, errors, success_rate
+		FROM aggregated
+		ORDER BY call_count DESC`
+
+	var rows pgx.Rows
+	var err error
+	if modelFilter != "" {
+		rows, err = s.pool.Query(ctx, query, from, to, modelFilter)
+	} else {
+		rows, err = s.pool.Query(ctx, query, from, to)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("ListToolAnalytics: %w", err)
+	}
+	defer rows.Close()
+
+	var result []ToolAnalyticsEntry
+	for rows.Next() {
+		var entry ToolAnalyticsEntry
+		if err := rows.Scan(
+			&entry.Name, &entry.CallCount, &entry.AvgLatencyMs,
+			&entry.MinLatencyMs, &entry.MaxLatencyMs, &entry.TotalTokensUsed,
+			&entry.Errors, &entry.SuccessRate,
+		); err != nil {
+			return nil, err
+		}
+		result = append(result, entry)
+	}
+	return result, rows.Err()
+}
+
+// GetToolTrend returns hourly tool-usage trends for sparkline rendering.
+// Groups by date_trunc('hour', ts) and aggregates tool call counts per bucket.
+func (s *Store) GetToolTrend(ctx context.Context, from, to time.Time) ([]ToolTrendPoint, error) {
+	if !s.Enabled() {
+		return nil, ErrUnavailable
+	}
+
+	query := `
+		SELECT
+			date_trunc('hour', ts)::timestamptz as hour,
+			COALESCE(SUM(CAST(tool_call_count AS integer)), 0) as tool_calls,
+			COALESCE(SUM(tokens_in), 0) as tokens_in,
+			COALESCE(SUM(tokens_out), 0) as tokens_out
+		FROM request_logs
+		WHERE ts >= $1 AND ts <= $2
+		GROUP BY hour
+		ORDER BY hour`
+
+	rows, err := s.pool.Query(ctx, query, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("GetToolTrend: %w", err)
+	}
+	defer rows.Close()
+
+	var result []ToolTrendPoint
+	for rows.Next() {
+		var pt ToolTrendPoint
+		if err := rows.Scan(&pt.Hour, &pt.ToolCalls, &pt.TokensIn, &pt.TokensOut); err != nil {
+			return nil, err
+		}
+		result = append(result, pt)
+	}
+	return result, rows.Err()
+}
+
+// UpsertToolData ingests a batch of tool call data from the LiteLLM callback webhook.
+// The tools field is expected to be a JSONB array of tool-call objects with:
+//   - name (string), status (string), latency_ms (number), tokens_used (number)
+func (s *Store) UpsertToolData(ctx context.Context, reqID, model string, ts time.Time, toolCalls []map[string]interface{}) error {
+	if !s.Enabled() {
+		return ErrUnavailable
+	}
+
+	// Aggregate tool calls by name for the JSONB tools array
+	type aggKey struct {
+		name  string
+		model string
+		ts    time.Time
+	}
+	type aggResult struct {
+		totalCalls   int
+		totalLatency float64
+		minLatency   float64
+		maxLatency   float64
+		totalTokens  int64
+		errors       int
+		success      int
+	}
+
+	aggregated := make(map[string]*aggResult)
+	var totalCalls int
+	var totalErrors int
+
+	for _, tc := range toolCalls {
+		name, _ := tc["name"].(string)
+		if name == "" {
+			continue
+		}
+
+		status, _ := tc["status"].(string)
+		key := name // aggregate across models/time for webhook ingestion
+
+		var r *aggResult
+		if existing, ok := aggregated[key]; ok {
+			r = existing
+		} else {
+			r = &aggResult{minLatency: 1e9}
+			aggregated[key] = r
+		}
+
+		totalCalls++
+		if lat, ok := tc["latency_ms"].(float64); ok {
+			r.totalLatency += lat
+			if lat < r.minLatency {
+				r.minLatency = lat
+			}
+			if lat > r.maxLatency {
+				r.maxLatency = lat
+			}
+		} else if r.minLatency == 1e9 {
+			r.minLatency = 0
+		}
+
+		if tokens, ok := tc["tokens_used"].(float64); ok {
+			r.totalTokens += int64(tokens)
+		}
+
+		if status == "error" || status == "failed" {
+			r.errors++
+			totalErrors++
+		} else if status != "" {
+			r.success++
+		}
+	}
+
+	// Serialize aggregated data to JSONB array for upsert
+	type toolEntry struct {
+		Name           string  `json:"name"`
+		CallCount      int     `json:"call_count"`
+		AvgLatencyMs   float64 `json:"avg_latency_ms"`
+		MinLatencyMs   float64 `json:"min_latency_ms"`
+		MaxLatencyMs   float64 `json:"max_latency_ms"`
+		TotalTokensUsed int64  `json:"total_tokens_used"`
+		Errors         int     `json:"errors"`
+		SuccessRate    float64 `json:"success_rate"`
+	}
+
+	entries := make([]toolEntry, 0, len(aggregated))
+	for name, r := range aggregated {
+		if r.success+r.errors == 0 {
+			r.success = 1 // default to success if no status provided
+		}
+		entries = append(entries, toolEntry{
+			Name:           name,
+			CallCount:      r.totalCalls,
+			AvgLatencyMs:   math.Round(r.totalLatency/float64(r.totalCalls)*100) / 100,
+			MinLatencyMs:   r.minLatency,
+			MaxLatencyMs:   r.maxLatency,
+			TotalTokensUsed: r.totalTokens,
+			Errors:         r.errors,
+			SuccessRate:    float64(r.success) / float64(r.success+r.errors),
+		})
+	}
+
+	toolsJSON, err := json.Marshal(entries)
+	if err != nil {
+		return fmt.Errorf("serialize tools JSONB: %w", err)
+	}
+
+	query := `
+		INSERT INTO request_logs (id, ts, model, tools, tool_call_count)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (id) DO UPDATE SET
+			tools = request_logs.tools || $4,
+			tool_call_count = request_logs.tool_call_count + $5,
+			ts = $2`
+
+	_, err = s.pool.Exec(ctx, query, reqID, ts, model, toolsJSON, totalCalls)
+	if err != nil {
+		return fmt.Errorf("UpsertToolData: %w", err)
+	}
+	return nil
 }

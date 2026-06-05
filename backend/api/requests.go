@@ -91,7 +91,7 @@ func (h *Handler) handleRequests(w http.ResponseWriter, r *http.Request) {
 			TokensOut:  l.TokensOut,
 			TPS:        perRequestTPS(l),
 			TTFT:       l.TTFTMs,
-			Tools:      l.Tools,
+			Tools:      l.ToolCallCount,
 			Status:     l.Status,
 			Spend:      l.Spend,
 			DurationMs: l.DurationMs,

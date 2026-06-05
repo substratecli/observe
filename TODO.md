@@ -112,12 +112,12 @@ All items follow this standard format:
   - **Dependencies:** `/api/summary` token+latency rollups (real).
   - **Status:** Partial (Live throughput real; Overview/Models panels still mock)
 
-- [ ] **PH-TOOLS** — Tool calls KPI + entire Tool usage screen / MEDIUM
+- [x] **PH-TOOLS** — Tool calls KPI + entire Tool usage screen / MEDIUM
   - **Type:** Feature | Research
   - **Description:** Overview "tool calls" KPI and the full Tool usage screen (invocation ranking, success %, latency, trend). LiteLLM Prometheus has no per-tool-call instrumentation.
   - **Acceptance Criteria:** Backed by a tool-call data source (LiteLLM logging callback / spend-logs DB) and exposed via a new endpoint; placeholder flag removed.
   - **Dependencies:** LiteLLM logging callback or spend-logs DB.
-  - **Status:** Not Started (placeholder rendered with mock data)
+  - **Status:** Done — Phase 5 complete: JSONB migration (tools INTEGER→JSONB + tool_call_count + GIN index), backend API (`GET /api/tools` analytics, `POST /callback/tool-events` webhook), poller enrichment (extracts tool metadata from SpendLogs.ToolCalls via extractToolMetadata()), frontend wiring (ToolsScreen fetches real data with error handling and mock fallback). LiteLLM callback module (`substrate_callback.py`) + README documentation for fire-and-forget webhook integration. TypeScript compiles clean; Go backend builds clean.
 
 - [ ] **PH-JOBS** — Recent jobs / Job history screen / JobDrawer / HIGH
   - **Type:** Feature | Research

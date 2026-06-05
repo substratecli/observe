@@ -62,3 +62,52 @@ To require a key, uncomment the `general_settings.master_key` block in
 `config.yaml` and set `LITELLM_MASTER_KEY` in `../.env`. Clients (incl. Copilot
 CLI) must then send that key, and the Observe spend-logs poller will authenticate
 with the same value.
+
+---
+
+## Tool Usage Tracking (Substrate Callback)
+
+Enable automatic tool call tracking in the Substrate **ToolsScreen** dashboard by adding a success callback to your LiteLLM configuration. The callback extracts tool usage data from LLM responses and sends it to Substrate via a fire-and-forget webhook.
+
+### Quick Setup
+
+1. Copy `substrate_callback.py` into your config directory:
+   ```bash
+   cp substrate_callback.py ../litellm/substrate_callback.py
+   ```
+
+2. Add the callback to your `config.yaml`:
+   ```yaml
+   success_callbacks:
+     - prometheus_metric_consumer   # existing
+     - substrate                    # <-- add this line
+   ```
+
+3. Set the Substrate URL (via environment variable):
+   ```bash
+   export SUBSTRATE_CALLBACK_URL="http://localhost:8080/api/litellm/callback/tool-events"
+   ```
+   Or in docker-compose, add to LiteLLM service environment variables.
+
+4. Restart LiteLLM — tool data will appear in Substrate ToolsScreen within ~30 seconds.
+
+### How It Works
+
+The callback module listens for successful LLM requests and extracts:
+- **Tool names** (function calling metadata)
+- **Call IDs** and argument summaries from `_metadata.tool_calls` or `message.tool_calls`
+- **Success/failure status** per tool invocation
+
+This data populates the JSONB `tools` column in PostgreSQL, enabling the ToolsScreen to show:
+- Per-tool invocation counts and success rates
+- Latency distributions (avg/min/max)
+- Hourly trend sparklines for each tool
+- Error rate correlation with specific tools
+
+### Production Notes
+
+- **Fire-and-forget:** 5-second timeout means callback failures never block LiteLLM requests
+- **Network:** Ensure your LiteLLM host can reach Substrate on port 8080
+- **Coverage:** Tool calls are extracted using three strategies — not all LiteLLM deployments populate `_metadata` for every request. Requests without tool metadata are silently skipped.
+
+See [Substrate Callback Module](substrate_callback.py) for full implementation details and the Python source code.
