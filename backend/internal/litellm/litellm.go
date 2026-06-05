@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -140,14 +141,41 @@ func (c *Client) FetchSpendLogs(ctx context.Context, limit int) ([]SpendLog, err
 	return logs, nil
 }
 
+// completionCallTypes is the allowlist of LiteLLM call_type values that
+// represent an actual chat/text completion round-trip (prompt → response).
+// All other types (embedding, image, transcription, etc.) are skipped.
+var completionCallTypes = map[string]bool{
+	"completion":        true,
+	"acompletion":       true,
+	"text_completion":   true,
+	"atext_completion":  true,
+}
+
 // ToRequestLog maps a LiteLLM SpendLog onto our db.RequestLog. Returns ok=false
-// when the record lacks a usable id (we key on request_id for idempotency).
-// When tool call data is present in SpendLog.ToolCalls, it extracts metadata and
-// serializes to JSONB for the tools column.
+// when the record should be skipped:
+//   - missing request_id (can't key on it)
+//   - call_type is not a chat/text completion (e.g. embedding, image_generation)
+//   - both token counts are zero — pre-call placeholder entries that LiteLLM
+//     writes before the model responds (common with streaming)
 func ToRequestLog(s SpendLog) (db.RequestLog, bool) {
 	if strings.TrimSpace(s.RequestID) == "" {
 		return db.RequestLog{}, false
 	}
+
+	// Skip non-completion call types (embeddings, image gen, transcription, etc.)
+	ct := strings.ToLower(strings.TrimSpace(s.CallType))
+	if ct != "" && !completionCallTypes[ct] {
+		return db.RequestLog{}, false
+	}
+
+	// Skip zero-token entries — these are pre-call / streaming-start placeholders
+	// that LiteLLM writes before the model has responded.
+	tokIn := toInt(s.PromptTokens)
+	tokOut := toInt(s.CompletionTokens)
+	if tokIn == 0 && tokOut == 0 {
+		return db.RequestLog{}, false
+	}
+
 	startT := parseTime(s.StartTime)
 	endT := parseTime(s.EndTime)
 	durationMs := 0.0
@@ -178,8 +206,8 @@ func ToRequestLog(s SpendLog) (db.RequestLog, bool) {
 		Client:         client,
 		Model:          s.Model,
 		CallType:       s.CallType,
-		TokensIn:       toInt(s.PromptTokens),
-		TokensOut:      toInt(s.CompletionTokens),
+		TokensIn:       tokIn,
+		TokensOut:      tokOut,
 		TTFTMs:         computeTTFT(s.CompletionStartTime, s.StartTime, durationMs),
 		Tools:          toolsJSON,
 		ToolCallCount:  toolCallCount,
@@ -341,18 +369,41 @@ func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 		len(allLogs), cutoff.Format("2006-01-02T15:04:05"))
 
 	out := make([]db.RequestLog, 0, len(allLogs))
+	skipped := make(map[string]int) // reason → count
 	for _, l := range allLogs {
 		// Filter to records within our window before attempting to convert.
 		ts := parseTime(l.StartTime)
 		if !ts.IsZero() && ts.Before(cutoff) {
+			skipped["too_old"]++
 			continue
 		}
 		if rl, ok := ToRequestLog(l); ok {
 			out = append(out, rl)
 		} else {
-			log.Printf("LiteLLM poller: skipped SpendLog request_id=%q model=%q startTime=%q",
-				l.RequestID, l.Model, l.StartTime)
+			ct := strings.ToLower(strings.TrimSpace(l.CallType))
+			tokIn := toInt(l.PromptTokens)
+			tokOut := toInt(l.CompletionTokens)
+			switch {
+			case strings.TrimSpace(l.RequestID) == "":
+				skipped["no_request_id"]++
+			case ct != "" && !completionCallTypes[ct]:
+				skipped["call_type:"+ct]++
+			case tokIn == 0 && tokOut == 0:
+				skipped["zero_tokens"]++
+			default:
+				skipped["other"]++
+			}
 		}
+	}
+
+	if len(skipped) > 0 {
+		parts := make([]string, 0, len(skipped))
+		for k, v := range skipped {
+			parts = append(parts, fmt.Sprintf("%s=%d", k, v))
+		}
+		sort.Strings(parts)
+		log.Printf("LiteLLM poller: skipped %d entries (%s)",
+			sumMap(skipped), strings.Join(parts, " "))
 	}
 
 	if len(out) == 0 {
@@ -377,6 +428,14 @@ func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 }
 
 // ---- helpers --------------------------------------------------------------
+
+func sumMap(m map[string]int) int {
+	n := 0
+	for _, v := range m {
+		n += v
+	}
+	return n
+}
 
 func parseTime(s string) time.Time {
 	s = strings.TrimSpace(s)
