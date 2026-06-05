@@ -31,6 +31,7 @@ services:
     image: ghcr.io/berriai/litellm:main-stable
     volumes:
       - ./litellm/config.yaml:/app/config.yaml
+      - ./litellm/substrate_callback.py:/app/custom_callbacks/substrate_callback.py
     ports:
       - "4000:4000"
     # Secrets come from .env (git-ignored). Only variables actually present in
