@@ -34,6 +34,8 @@ services:
       - ./litellm/substrate_callback.py:/app/custom_callbacks/substrate_callback.py
     ports:
       - "4000:4000"
+    environment:
+      DATABASE_URL: postgresql://substrate:substrate@postgres:5432/litellm?sslmode=disable
     # Secrets come from .env (git-ignored). Only variables actually present in
     # .env are set — so an unset (commented) LITELLM_MASTER_KEY leaves the proxy
     # keyless rather than passing an empty key (which LiteLLM rejects as

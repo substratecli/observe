@@ -129,7 +129,7 @@ export default function ToolsScreen() {
   }, [range]);
 
   const tools: ToolRow[] = useMemo(() => {
-    if (!data) return [];
+    if (!data || !data.tools) return [];
     return data.tools.map((t) => ({
       ...t,
       spark: generateSpark(t.callCount),
