@@ -742,6 +742,7 @@ type SessionRow struct {
 	TokensOut  int64
 	TotalSpend float64
 	DurationMs float64
+	ActiveMs   float64 // SUM(duration_ms) — total compute time across all jobs
 	ErrorCount int
 	ToolCalls  int
 	Models     []string // distinct models used in this session
@@ -814,7 +815,8 @@ func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]SessionRow
 			COALESCE(SUM(tokens_in),  0)::bigint AS tokens_in,
 			COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
 			COALESCE(SUM(spend),      0)         AS total_spend,
-			EXTRACT(EPOCH FROM (MAX(ts) - MIN(ts))) * 1000 AS duration_ms,
+			EXTRACT(EPOCH FROM (MAX(ts + (duration_ms * INTERVAL '1 millisecond')) - MIN(ts))) * 1000 AS duration_ms,
+			COALESCE(SUM(duration_ms), 0)         AS active_ms,
 			COUNT(*) FILTER (WHERE status = 'error') AS error_count,
 			COALESCE(SUM(tool_call_count), 0) AS tool_calls,
 			array_agg(DISTINCT model ORDER BY model) FILTER (WHERE model != '') AS models
@@ -837,7 +839,7 @@ func (s *Store) ListSessions(ctx context.Context, f SessionFilter) ([]SessionRow
 		if err := rows.Scan(
 			&sr.SessionID, &sr.FirstTs, &sr.LastTs, &sr.Client,
 			&sr.JobCount, &sr.TokensIn, &sr.TokensOut, &sr.TotalSpend,
-			&sr.DurationMs, &sr.ErrorCount, &sr.ToolCalls, &models,
+			&sr.DurationMs, &sr.ActiveMs, &sr.ErrorCount, &sr.ToolCalls, &models,
 		); err != nil {
 			return nil, 0, err
 		}

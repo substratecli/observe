@@ -184,6 +184,8 @@ export interface SessionSummary {
   tokens_out: number;
   total_spend: number;
   duration_ms: number;
+  active_ms: number;  // SUM(duration_ms) — total compute time
+  avg_tps: number;    // tokens_out / (active_ms / 1000)
   error_count: number;
   tool_calls: number;
   models: string[];

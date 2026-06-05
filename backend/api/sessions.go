@@ -77,6 +77,8 @@ func (h *Handler) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 		TokensOut  int64    `json:"tokens_out"`
 		TotalSpend float64  `json:"total_spend"`
 		DurationMs float64  `json:"duration_ms"`
+		ActiveMs   float64  `json:"active_ms"`
+		AvgTps     float64  `json:"avg_tps"`
 		ErrorCount int      `json:"error_count"`
 		ToolCalls  int      `json:"tool_calls"`
 		Models     []string `json:"models"`
@@ -88,6 +90,10 @@ func (h *Handler) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 		if models == nil {
 			models = []string{}
 		}
+		var avgTps float64
+		if s.ActiveMs > 0 {
+			avgTps = float64(s.TokensOut) / (s.ActiveMs / 1000)
+		}
 		out = append(out, sessionJSON{
 			SessionID:  s.SessionID,
 			FirstTs:    s.FirstTs.Format(time.RFC3339),
@@ -98,6 +104,8 @@ func (h *Handler) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 			TokensOut:  s.TokensOut,
 			TotalSpend: s.TotalSpend,
 			DurationMs: s.DurationMs,
+			ActiveMs:   s.ActiveMs,
+			AvgTps:     avgTps,
 			ErrorCount: s.ErrorCount,
 			ToolCalls:  s.ToolCalls,
 			Models:     models,
