@@ -25,6 +25,12 @@ litellm_settings:
   success_callback: ["prometheus"]
   failure_callback: ["prometheus"]
 
+# Database persistence settings — required for /spend/logs API and Observe
+# spend-logs poller to capture request data in PostgreSQL.
+database_url: os.environ/DATABASE_URL   # reads from docker-compose DATABASE_URL env var
+enable_persist: true                    # tells LiteLLM to store requests in DB (default: false)
+log_events: true                        # persist events and spend logs to database
+
 # Optional proxy auth. By default the proxy runs keyless (matches the proven
 # local-model BYOK flow, which sets no provider API key). To require a key,
 # uncomment below and set LITELLM_MASTER_KEY in .env; clients must then send it
