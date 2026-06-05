@@ -25,6 +25,46 @@ type Client struct {
 	http    *http.Client
 }
 
+// ModelInfo represents a model from LiteLLM's /v1/models endpoint.
+type ModelInfo struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Created int64  `json:"created"`
+	OwnedBy string `json:"owned_by"`
+}
+
+// ListModels fetches registered models from the LiteLLM proxy's /v1/models endpoint.
+func (c *Client) ListModels(ctx context.Context) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var listResp struct{ Data []ModelInfo `json:"data"` }
+	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
+		return nil, fmt.Errorf("decode models: %w", err)
+	}
+
+	seen := map[string]bool{}
+	var ids []string
+	for _, m := range listResp.Data {
+		id := strings.TrimSpace(m.ID)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
 // NewClient builds a LiteLLM client. apiKey (the proxy master key) may be empty
 // if the proxy does not require auth.
 func NewClient(baseURL, apiKey string) *Client {

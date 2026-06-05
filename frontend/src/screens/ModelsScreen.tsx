@@ -358,6 +358,68 @@ function CompareTableMock({ stats, selId, setSel }: { stats: ModelStat[]; selId:
 }
 
 /* ============================================================
+   Model Load Distribution — horizontal bars weighted by token volume.
+   Each bar fills proportional to loadPercent (percentage of total tokens).
+   ============================================================ */
+function LoadDistribution({ rollups }: { rollups: ModelRollup[] }) {
+  // Sort descending by loadPercent for display
+  const sorted = [...rollups].sort((a, b) => b.loadPercent - a.loadPercent);
+
+  return (
+   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+     {sorted.map((r, idx) => (
+       <div key={r.model} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+         {/* Model name */}
+         <div style={{ width: 200, flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: FONT.mono, fontSize: 12, color: CC.frostSoft }} title={r.model}>
+           <span style={{ display: 'inline-block', width: 8, height: 8, background: MODEL_COLORS[idx % MODEL_COLORS.length], borderRadius: 2, marginRight: 6, verticalAlign: 'middle' }} />
+           {r.model}
+         </div>
+
+         {/* Bar */}
+         <div style={{ flex: 1, height: 24, background: CC.ruleSoft, position: 'relative', overflow: 'hidden' }}>
+           <div style={{
+             width: `${Math.max(r.loadPercent, 0.5)}%`,
+             height: '100%',
+             background: `linear-gradient(90deg, ${MODEL_COLORS[idx % MODEL_COLORS.length]}cc, ${MODEL_COLORS[idx % MODEL_COLORS.length]})`,
+             transition: 'width .3s ease',
+             display: 'flex',
+             alignItems: 'center',
+             paddingLeft: 8,
+           }}>
+             <span style={{ fontFamily: FONT.mono, fontSize: 10, color: '#fff', whiteSpace: 'nowrap' }}>
+               {r.loadPercent > 5 ? `${r.loadPercent.toFixed(1)}%` : ''}
+             </span>
+           </div>
+         </div>
+
+         {/* Percentage label */}
+         <div style={{ width: 56, flexShrink: 0, textAlign: 'right', fontFamily: FONT.mono, fontSize: 13, color: CC.frost, fontWeight: 600 }}>
+           {r.loadPercent.toFixed(1)}%
+         </div>
+       </div>
+     ))}
+
+     {/* Legend */}
+     <div style={{ display: 'flex', gap: 24, marginTop: 4 }}>
+       <span style={{ fontFamily: FONT.mono, fontSize: 10, color: CC.frostFaint }}>← lowest share</span>
+       <span style={{ flex: 1, height: 1, background: CC.ruleSoft }} />
+       <span style={{ fontFamily: FONT.mono, fontSize: 10, color: CC.frostFaint }}>highest share →</span>
+     </div>
+
+     {/* Tooltip info */}
+     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 8, marginTop: 4 }}>
+       {sorted.map((r) => (
+         <div key={`${r.model}-info`} style={{ fontFamily: FONT.mono, fontSize: 11, color: CC.frostDim, display: 'flex', justifyContent: 'space-between' }}>
+           <span>{fmtNum(r.tokensIn + r.tokensOut)} tokens</span>
+           <span>{fmtInt(r.requests)} reqs</span>
+         </div>
+       ))}
+     </div>
+   </div>
+  );
+}
+
+/* ============================================================
    Main screen component.
    ============================================================ */
 export default function ModelsScreen() {
@@ -575,6 +637,14 @@ export default function ModelsScreen() {
           <CompareTableMock stats={stats} selId={selId} setSel={setSel} />
         )}
       </Panel>
+
+      {/* load distribution */}
+      {isRealMode && rollups.data && rollups.data.length > 0 && (
+        <>
+          <SectionHead num="03" title="Token load distribution" />
+          <LoadDistribution rollups={rollups.data} />
+        </>
+      )}
     </div>
   );
 }

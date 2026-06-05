@@ -78,6 +78,11 @@ func (s *Store) Close() {
 	}
 }
 
+// Pool returns the underlying pgxpool.Pool for direct SQL queries.
+func (s *Store) Pool() *pgxpool.Pool {
+	return s.pool
+}
+
 // migrationStatements ensures the three tables exist and tools column is JSONB.
 // Idempotent — safe to run on every startup.
 var migrationStatements = []string{
