@@ -396,7 +396,7 @@ func (s *Store) UpsertRequestLogs(ctx context.Context, logs []RequestLog) error 
 	const stmt = `
 		INSERT INTO request_logs
 			(id, ts, client, model, call_type, tokens_in, tokens_out, ttft_ms, tools, tool_call_count, status, spend, duration_ms)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13)
 		ON CONFLICT (id) DO UPDATE SET
 			ts = EXCLUDED.ts, client = EXCLUDED.client, model = EXCLUDED.model,
 			call_type = EXCLUDED.call_type, tokens_in = EXCLUDED.tokens_in,
@@ -404,8 +404,12 @@ func (s *Store) UpsertRequestLogs(ctx context.Context, logs []RequestLog) error 
 			tools = EXCLUDED.tools, tool_call_count = EXCLUDED.tool_call_count, status = EXCLUDED.status,
 			spend = EXCLUDED.spend, duration_ms = EXCLUDED.duration_ms`
 	for _, l := range logs {
+		toolsStr := "[]"
+		if len(l.Tools) > 0 {
+			toolsStr = string(l.Tools)
+		}
 		batch.Queue(stmt, l.ID, l.Ts, l.Client, l.Model, l.CallType,
-			l.TokensIn, l.TokensOut, l.TTFTMs, string(l.Tools), l.ToolCallCount, l.Status, l.Spend, l.DurationMs)
+			l.TokensIn, l.TokensOut, l.TTFTMs, toolsStr, l.ToolCallCount, l.Status, l.Spend, l.DurationMs)
 	}
 	br := s.pool.SendBatch(ctx, batch)
 	defer br.Close()
