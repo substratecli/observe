@@ -107,7 +107,9 @@ var migrationStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_config_changes_created_at ON config_changes (created_at DESC)`,
 	`DO $$ BEGIN
 		IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='tools' AND data_type!='jsonb') THEN
+			ALTER TABLE request_logs ALTER COLUMN tools DROP DEFAULT;
 			ALTER TABLE request_logs ALTER COLUMN tools TYPE JSONB USING '[]'::jsonb;
+			ALTER TABLE request_logs ALTER COLUMN tools SET DEFAULT '[]'::jsonb;
 		END IF;
 		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='request_logs' AND column_name='tool_call_count') THEN
 			ALTER TABLE request_logs ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0;
