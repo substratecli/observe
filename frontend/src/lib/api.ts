@@ -184,7 +184,10 @@ export interface SessionSummary {
   tokens_out: number;
   total_spend: number;
   duration_ms: number;
+  active_ms: number;  // SUM(duration_ms) — total compute time
+  avg_tps: number;    // tokens_out / (active_ms / 1000)
   error_count: number;
+  timeout_count: number;
   tool_calls: number;
   models: string[];
 }
@@ -196,6 +199,7 @@ export interface SessionListResponse {
 
 export interface SessionJob {
   id: string;
+  turn: number;       // 1-indexed turn within the session
   ts: number;         // unix seconds
   client: string;
   model: string;
@@ -395,7 +399,6 @@ export const api = {
     offset?: number;
     client?: string;
     model?: string;
-    status?: string;
     q?: string;
     range?: RangeKey;
     nowMs?: number;
@@ -406,7 +409,6 @@ export const api = {
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
     if (params.client) sp.set('client', params.client);
     if (params.model) sp.set('model', params.model);
-    if (params.status) sp.set('status', params.status);
     if (params.q) sp.set('q', params.q);
     if (params.range) {
       const win = rangeToWindow(params.range, params.nowMs);
