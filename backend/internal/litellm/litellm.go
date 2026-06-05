@@ -98,13 +98,16 @@ type SpendLog struct {
 	ToolCalls json.RawMessage `json:"tool_calls,omitempty"`
 }
 
-// FetchSpendLogs returns spend logs in [start,end]. LiteLLM's date filter uses
-// YYYY-MM-DD with an *exclusive* end_date (records on end_date itself are NOT
-// returned). We therefore add one day so the caller's inclusive end is covered.
-func (c *Client) FetchSpendLogs(ctx context.Context, start, end time.Time) ([]SpendLog, error) {
+// FetchSpendLogs returns spend logs from the LiteLLM proxy. It fetches the
+// latest `limit` records (default 500) without date filtering, since LiteLLM's
+// start_date/end_date params are unreliable across versions. The caller is
+// responsible for filtering by timestamp using the poll cursor.
+func (c *Client) FetchSpendLogs(ctx context.Context, limit int) ([]SpendLog, error) {
+	if limit <= 0 {
+		limit = 500
+	}
 	params := url.Values{}
-	params.Set("start_date", start.UTC().Format("2006-01-02"))
-	params.Set("end_date", end.UTC().AddDate(0, 0, 1).Format("2006-01-02"))
+	params.Set("limit", fmt.Sprintf("%d", limit))
 
 	u := c.baseURL + "/spend/logs?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -296,34 +299,39 @@ func StartPoller(ctx context.Context, c *Client, store *db.Store, interval time.
 
 // pollOnce fetches one window of spend logs and upserts them. The window is
 // determined from the durable poll cursor stored in litellm_poll_state:
-//   - cursor exists: start = cursor - 1h overlap (catches late-arriving records)
-//   - no cursor:     start = now - 24h (first run bootstrap)
+//   - cursor exists: only records with startTime >= cursor - 1h are processed
+//   - no cursor:     bootstrap with records from the last 24h
 //
-// The cursor is advanced to end only after a successful upsert, so a crashed
-// poll leaves the cursor at the last good position and retries automatically.
+// LiteLLM's start_date/end_date filter is unreliable across versions, so we
+// fetch the latest 500 records without date params and filter in Go.
+// The cursor is advanced to end only after a successful upsert.
 func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 	end := time.Now().UTC()
 
-	// Determine start from durable cursor, falling back to 24h bootstrap.
-	start := end.Add(-24 * time.Hour)
+	// Determine the cutoff time from durable cursor, falling back to 24h bootstrap.
+	cutoff := end.Add(-24 * time.Hour)
 	if cursor, err := store.GetPollCursor(ctx); err == nil && !cursor.IsZero() {
-		// Re-fetch from 1h before the cursor to capture late-arriving records,
-		// but never widen beyond the default 24h bootstrap window.
-		if d := cursor.Add(-1 * time.Hour); d.After(start) {
-			start = d
+		// Re-process from 1h before cursor to catch late-arriving records.
+		if d := cursor.Add(-1 * time.Hour); d.After(cutoff) {
+			cutoff = d
 		}
 	}
 
-	logs, err := c.FetchSpendLogs(ctx, start, end)
+	allLogs, err := c.FetchSpendLogs(ctx, 500)
 	if err != nil {
 		log.Printf("LiteLLM poller: fetch failed: %v", err)
 		return
 	}
-	log.Printf("LiteLLM poller: fetched %d spend logs (%s to %s)",
-		len(logs), start.Format("2006-01-02"), end.Format("2006-01-02"))
+	log.Printf("LiteLLM poller: fetched %d spend logs (filtering since %s)",
+		len(allLogs), cutoff.Format("2006-01-02T15:04:05"))
 
-	out := make([]db.RequestLog, 0, len(logs))
-	for _, l := range logs {
+	out := make([]db.RequestLog, 0, len(allLogs))
+	for _, l := range allLogs {
+		// Filter to records within our window before attempting to convert.
+		ts := parseTime(l.StartTime)
+		if !ts.IsZero() && ts.Before(cutoff) {
+			continue
+		}
 		if rl, ok := ToRequestLog(l); ok {
 			out = append(out, rl)
 		} else {
@@ -333,7 +341,7 @@ func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 	}
 
 	if len(out) == 0 {
-		log.Printf("LiteLLM poller: no valid logs to upsert (fetched %d)", len(logs))
+		log.Printf("LiteLLM poller: no valid logs to upsert (fetched %d)", len(allLogs))
 		// Advance the cursor even on an empty window so we don't keep
 		// re-fetching the same empty range on every tick.
 		_ = store.SetPollCursor(ctx, end)
