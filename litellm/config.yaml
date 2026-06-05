@@ -20,13 +20,14 @@ model_list:
       api_key: "lm-studio" # LM Studio ignores this; LiteLLM needs a value
 
 litellm_settings:
-  # Emit litellm_* metrics on success AND failure so Prometheus (and the Observe
-  # dashboard) can chart throughput, latency, tokens, and error rate.
-  # SubstrateCallbackHandler ships tool-call data to the Observe webhook on
-  # success; it only fires for successful completions so failure_callback is
-  # intentionally prometheus-only.
-  success_callback: ["prometheus", "substrate_callback.SubstrateCallbackHandler"]
+  # Prometheus gets success + failure metrics via the built-in named integration.
+  success_callback: ["prometheus"]
   failure_callback: ["prometheus"]
+  # Substrate Observe tool-call capture. Uses callbacks: (not success_callback:)
+  # because LiteLLM only resolves dotted module paths through the callbacks key.
+  # Points to the pre-created module-level instance (not the class) because
+  # get_instance_fn() does getattr(module, name) without calling the class.
+  callbacks: ["substrate_callback.substrate_logger"]
 
 # Database persistence settings — required for /spend/logs API and Observe
 # spend-logs poller to capture request data in PostgreSQL.
