@@ -200,11 +200,18 @@ func ToRequestLog(s SpendLog) (db.RequestLog, bool) {
 		promptMessages = s.Messages
 	}
 
+	// Prefer the actual provider model ID from the response (e.g. "qwen2.5-coder-32b-instruct")
+	// over the LiteLLM alias from the spend log (e.g. "local-copilot").
+	model := extractModel(s.Response)
+	if model == "" {
+		model = s.Model
+	}
+
 	return db.RequestLog{
 		ID:             s.RequestID,
 		Ts:             startT,
 		Client:         client,
-		Model:          s.Model,
+		Model:          model,
 		CallType:       s.CallType,
 		TokensIn:       tokIn,
 		TokensOut:      tokOut,
@@ -528,4 +535,22 @@ func extractResponseText(raw json.RawMessage) string {
 		return ""
 	}
 	return resp.Choices[0].Message.Content
+}
+
+// extractModel reads the actual provider model ID from an OpenAI-format
+// response object (e.g. "qwen2.5-coder-32b-instruct"). This is what the
+// upstream provider (LM Studio, OpenAI, etc.) reports back, as opposed to
+// the LiteLLM alias name (e.g. "local-copilot") in SpendLog.Model.
+// Returns "" if unavailable so the caller can fall back to the alias.
+func extractModel(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var resp struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(resp.Model)
 }
