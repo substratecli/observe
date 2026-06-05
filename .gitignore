@@ -2,8 +2,9 @@
 node_modules/
 frontend/dist/
 
-# Go build artifacts
+# Go build artifacts (Linux binary + Windows executable)
 backend/substrate-observe
+backend/*.exe
 backend/dist/
 *.tar.gz
 

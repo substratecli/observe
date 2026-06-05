@@ -36,6 +36,9 @@ services:
       - "4000:4000"
     environment:
       DATABASE_URL: postgresql://substrate:substrate@postgres:5432/litellm?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
     # Secrets come from .env (git-ignored). Only variables actually present in
     # .env are set — so an unset (commented) LITELLM_MASTER_KEY leaves the proxy
     # keyless rather than passing an empty key (which LiteLLM rejects as
@@ -61,19 +64,19 @@ services:
       DATABASE_URL: postgresql://substrate:substrate@postgres:5432/observe?sslmode=disable
       PROMETHEUS_URL: http://prometheus:9090
       LITELLM_URL: http://litellm:4000
-    # LITELLM_MASTER_KEY (if set in .env) reaches the spend-logs poller here.
-    env_file:
-      - path: .env
-        required: false
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
       prometheus:
         condition: service_started
       litellm:
-        condition: service_started
+        condition: service_healthy
+    # LITELLM_MASTER_KEY (if set in .env) reaches the spend-logs poller here.
+    env_file:
+      - path: .env
+        required: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
 volumes:
   postgres-data:
