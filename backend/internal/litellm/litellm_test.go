@@ -237,3 +237,74 @@ func TestFetchSpendLogsEndDateIsExclusive(t *testing.T) {
 		t.Errorf("end_date = %q, want %q", endDate, wantEndDate)
 	}
 }
+
+// TestComputeTTFT verifies TTFT extraction from completionStartTime.
+func TestComputeTTFT(t *testing.T) {
+	tests := []struct {
+		name                string
+		completionStartStr  string
+		startStr            string
+		durationMs          float64
+		wantMs              float64
+	}{
+		{
+			name:               "normal TTFT",
+			completionStartStr: "2024-05-01T10:00:01.000000Z",
+			startStr:           "2024-05-01T10:00:00.000000Z",
+			durationMs:         5000,
+			wantMs:             1000,
+		},
+		{
+			name:               "zero when completionStartTime missing",
+			completionStartStr: "",
+			startStr:           "2024-05-01T10:00:00.000000Z",
+			durationMs:         5000,
+			wantMs:             0,
+		},
+		{
+			name:               "clamp to durationMs when TTFT exceeds duration",
+			completionStartStr: "2024-05-01T10:00:10.000000Z", // 10s after start
+			startStr:           "2024-05-01T10:00:00.000000Z",
+			durationMs:         5000, // only 5s total — clamp to 5000
+			wantMs:             5000,
+		},
+		{
+			name:               "clamp to zero when negative",
+			completionStartStr: "2024-05-01T09:59:59.000000Z", // before start
+			startStr:           "2024-05-01T10:00:00.000000Z",
+			durationMs:         5000,
+			wantMs:             0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := computeTTFT(tt.completionStartStr, tt.startStr, tt.durationMs)
+			if got != tt.wantMs {
+				t.Errorf("computeTTFT = %v ms, want %v ms", got, tt.wantMs)
+			}
+		})
+	}
+}
+
+// TestToRequestLogTTFT verifies that TTFT is computed from completionStartTime
+// in the full ToRequestLog pipeline.
+func TestToRequestLogTTFT(t *testing.T) {
+	s := SpendLog{
+		RequestID:           "req-ttft",
+		Model:               "gpt-4",
+		StartTime:           "2024-05-01T10:00:00.000000Z",
+		CompletionStartTime: "2024-05-01T10:00:01.500000Z", // 1500ms after start
+		EndTime:             "2024-05-01T10:00:05.000000Z", // 5000ms duration
+		Status:              "success",
+	}
+	rl, ok := ToRequestLog(s)
+	if !ok {
+		t.Fatal("expected ok=true")
+	}
+	if rl.TTFTMs != 1500 {
+		t.Errorf("TTFTMs = %v, want 1500", rl.TTFTMs)
+	}
+	if rl.DurationMs != 5000 {
+		t.Errorf("DurationMs = %v, want 5000", rl.DurationMs)
+	}
+}

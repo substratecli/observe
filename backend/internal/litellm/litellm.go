@@ -87,9 +87,10 @@ type SpendLog struct {
 	TotalTokens      json.Number `json:"total_tokens"`
 	PromptTokens     json.Number `json:"prompt_tokens"`
 	CompletionTokens json.Number `json:"completion_tokens"`
-	StartTime        string      `json:"startTime"`
-	EndTime          string      `json:"endTime"`
-	Model            string      `json:"model"`
+	StartTime            string      `json:"startTime"`
+	EndTime              string      `json:"endTime"`
+	CompletionStartTime  string      `json:"completionStartTime"`
+	Model                string      `json:"model"`
 	User             string      `json:"user"`
 	EndUser          string      `json:"end_user"`
 	Status           string      `json:"status"`
@@ -164,7 +165,7 @@ func ToRequestLog(s SpendLog) (db.RequestLog, bool) {
 		CallType:    s.CallType,
 		TokensIn:    toInt(s.PromptTokens),
 		TokensOut:   toInt(s.CompletionTokens),
-		TTFTMs:      0, // spend logs do not expose TTFT
+		TTFTMs:      computeTTFT(s.CompletionStartTime, s.StartTime, durationMs),
 		Tools:       toolsJSON,
 		ToolCallCount: toolCallCount,
 		Status:      normaliseStatus(s.Status),
@@ -405,4 +406,23 @@ func normaliseStatus(s string) string {
 	default:
 		return "ok"
 	}
+}
+
+// computeTTFT returns TTFT in milliseconds from LiteLLM spend-log timestamps.
+// completionStartTime is when the first token arrived; startTime is request start.
+// Result is clamped to [0, durationMs] to guard against malformed timestamps.
+func computeTTFT(completionStartStr, startStr string, durationMs float64) float64 {
+	completionT := parseTime(completionStartStr)
+	startT := parseTime(startStr)
+	if completionT.IsZero() || startT.IsZero() {
+		return 0
+	}
+	ttft := float64(completionT.Sub(startT).Milliseconds())
+	if ttft < 0 {
+		return 0
+	}
+	if durationMs > 0 && ttft > durationMs {
+		return durationMs
+	}
+	return ttft
 }

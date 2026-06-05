@@ -736,3 +736,263 @@ func (s *Store) SetPollCursor(ctx context.Context, end time.Time) error {
 		pollStateKey, end)
 	return err
 }
+
+// ---- analytics queries (PostgreSQL-backed screens) -------------------------
+
+// ModelRollupRow is one per-model aggregated KPI row from request_logs.
+// DurationSumMs and TTFTSumMs are raw millisecond sums used by the caller to
+// compute TPS via decodeRate; callers must divide by 1000 before passing to it.
+type ModelRollupRow struct {
+	Model         string
+	Requests      int64
+	TokensIn      int64
+	TokensOut     int64
+	AvgTTFTMs     float64 // filtered average (excludes 0-value rows)
+	Spend         float64
+	ErrRate       float64 // 0..1
+	DurationSumMs float64
+	TTFTSumMs     float64
+}
+
+// ListModelRollup aggregates request_logs by model over [start, end).
+// Only models with at least one record in the window are returned, ordered by
+// total token volume descending.
+func (s *Store) ListModelRollup(ctx context.Context, start, end time.Time) ([]ModelRollupRow, error) {
+	if !s.Enabled() {
+		return nil, ErrUnavailable
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			model,
+			COUNT(*)::bigint,
+			COALESCE(SUM(tokens_in), 0)::bigint,
+			COALESCE(SUM(tokens_out), 0)::bigint,
+			COALESCE(AVG(ttft_ms) FILTER (WHERE ttft_ms > 0), 0),
+			COALESCE(SUM(spend), 0),
+			COALESCE(
+				SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END)::double precision
+				/ NULLIF(COUNT(*), 0),
+			0),
+			COALESCE(SUM(duration_ms), 0),
+			COALESCE(SUM(ttft_ms) FILTER (WHERE ttft_ms > 0), 0)
+		FROM request_logs
+		WHERE ts >= $1 AND ts < $2
+		  AND model != ''
+		GROUP BY model
+		ORDER BY (COALESCE(SUM(tokens_in), 0) + COALESCE(SUM(tokens_out), 0)) DESC`,
+		start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ModelRollupRow
+	for rows.Next() {
+		var r ModelRollupRow
+		if err := rows.Scan(&r.Model, &r.Requests, &r.TokensIn, &r.TokensOut,
+			&r.AvgTTFTMs, &r.Spend, &r.ErrRate, &r.DurationSumMs, &r.TTFTSumMs); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// TimeseriesPoint is one time-bucketed data point for the charts.
+type TimeseriesPoint struct {
+	T         int64 // unix seconds (bucket start)
+	Requests  int64
+	TokensOut int64
+}
+
+// ListModelTimeseries returns bucketed request counts and output token counts
+// over [start, end). stepSec controls the bucket width; empty buckets are
+// returned as zeros via generate_series so charts have no gaps.
+// If model is empty, all models are summed together.
+func (s *Store) ListModelTimeseries(ctx context.Context, model string, start, end time.Time, stepSec int) ([]TimeseriesPoint, error) {
+	if !s.Enabled() {
+		return nil, ErrUnavailable
+	}
+	if stepSec <= 0 {
+		stepSec = 60
+	}
+	step := int64(stepSec)
+
+	var query string
+	var args []any
+	if model == "" {
+		query = `
+			WITH params AS (
+				SELECT $1::timestamptz AS t_start, $2::timestamptz AS t_end, $3::bigint AS step_sec
+			),
+			buckets AS (
+				SELECT generate_series(
+					(floor(extract(epoch from t_start) / step_sec) * step_sec)::bigint,
+					(floor(extract(epoch from t_end)   / step_sec) * step_sec)::bigint,
+					step_sec
+				) AS bucket_epoch FROM params
+			),
+			agg AS (
+				SELECT
+					(floor(extract(epoch from ts) / $3) * $3)::bigint AS bucket_epoch,
+					COUNT(*)::bigint AS requests,
+					COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out
+				FROM request_logs, params
+				WHERE ts >= t_start AND ts < t_end
+				GROUP BY 1
+			)
+			SELECT b.bucket_epoch, COALESCE(a.requests, 0), COALESCE(a.tokens_out, 0)
+			FROM buckets b LEFT JOIN agg a USING (bucket_epoch)
+			ORDER BY b.bucket_epoch`
+		args = []any{start, end, step}
+	} else {
+		query = `
+			WITH params AS (
+				SELECT $1::timestamptz AS t_start, $2::timestamptz AS t_end, $3::bigint AS step_sec
+			),
+			buckets AS (
+				SELECT generate_series(
+					(floor(extract(epoch from t_start) / step_sec) * step_sec)::bigint,
+					(floor(extract(epoch from t_end)   / step_sec) * step_sec)::bigint,
+					step_sec
+				) AS bucket_epoch FROM params
+			),
+			agg AS (
+				SELECT
+					(floor(extract(epoch from ts) / $3) * $3)::bigint AS bucket_epoch,
+					COUNT(*)::bigint AS requests,
+					COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out
+				FROM request_logs, params
+				WHERE ts >= t_start AND ts < t_end AND model = $4
+				GROUP BY 1
+			)
+			SELECT b.bucket_epoch, COALESCE(a.requests, 0), COALESCE(a.tokens_out, 0)
+			FROM buckets b LEFT JOIN agg a USING (bucket_epoch)
+			ORDER BY b.bucket_epoch`
+		args = []any{start, end, step, model}
+	}
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []TimeseriesPoint
+	for rows.Next() {
+		var p TimeseriesPoint
+		if err := rows.Scan(&p.T, &p.Requests, &p.TokensOut); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// CostModelRow is per-model cost data.
+type CostModelRow struct {
+	Model     string
+	Spend     float64
+	Requests  int64
+	TokensIn  int64
+	TokensOut int64
+}
+
+// CostTimePoint is one bucket of spend over time.
+type CostTimePoint struct {
+	T     int64   // unix seconds
+	Spend float64
+}
+
+// CostSummary is the full costs summary for a time range.
+type CostSummary struct {
+	TotalSpend float64
+	TotalReqs  int64
+	TokensIn   int64
+	TokensOut  int64
+	Models     []CostModelRow
+	TimeSeries []CostTimePoint
+}
+
+// ListCostSummary returns aggregated cost data over [start, end) with per-model
+// breakdown and hourly time series.
+func (s *Store) ListCostSummary(ctx context.Context, start, end time.Time) (CostSummary, error) {
+	if !s.Enabled() {
+		return CostSummary{}, ErrUnavailable
+	}
+
+	var out CostSummary
+
+	// Window totals.
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE(SUM(spend), 0),
+			COUNT(*)::bigint,
+			COALESCE(SUM(tokens_in), 0)::bigint,
+			COALESCE(SUM(tokens_out), 0)::bigint
+		FROM request_logs
+		WHERE ts >= $1 AND ts < $2`, start, end).
+		Scan(&out.TotalSpend, &out.TotalReqs, &out.TokensIn, &out.TokensOut)
+	if err != nil {
+		return CostSummary{}, err
+	}
+
+	// Per-model breakdown.
+	mrows, err := s.pool.Query(ctx, `
+		SELECT model,
+			COALESCE(SUM(spend), 0),
+			COUNT(*)::bigint,
+			COALESCE(SUM(tokens_in), 0)::bigint,
+			COALESCE(SUM(tokens_out), 0)::bigint
+		FROM request_logs
+		WHERE ts >= $1 AND ts < $2 AND model != ''
+		GROUP BY model
+		ORDER BY SUM(spend) DESC`, start, end)
+	if err != nil {
+		return CostSummary{}, err
+	}
+	defer mrows.Close()
+	for mrows.Next() {
+		var r CostModelRow
+		if err := mrows.Scan(&r.Model, &r.Spend, &r.Requests, &r.TokensIn, &r.TokensOut); err != nil {
+			return CostSummary{}, err
+		}
+		out.Models = append(out.Models, r)
+	}
+	if err := mrows.Err(); err != nil {
+		return CostSummary{}, err
+	}
+
+	// Hourly spend time series with generate_series for empty buckets.
+	const stepSec = int64(3600)
+	tsrows, err := s.pool.Query(ctx, `
+		WITH buckets AS (
+			SELECT generate_series(
+				(floor(extract(epoch from $1::timestamptz) / $3) * $3)::bigint,
+				(floor(extract(epoch from $2::timestamptz) / $3) * $3)::bigint,
+				$3
+			) AS bucket_epoch
+		),
+		agg AS (
+			SELECT (floor(extract(epoch from ts) / $3) * $3)::bigint AS bucket_epoch,
+				   COALESCE(SUM(spend), 0) AS spend
+			FROM request_logs
+			WHERE ts >= $1 AND ts < $2
+			GROUP BY 1
+		)
+		SELECT b.bucket_epoch, COALESCE(a.spend, 0)
+		FROM buckets b LEFT JOIN agg a USING (bucket_epoch)
+		ORDER BY b.bucket_epoch`, start, end, stepSec)
+	if err != nil {
+		return CostSummary{}, err
+	}
+	defer tsrows.Close()
+	for tsrows.Next() {
+		var p CostTimePoint
+		if err := tsrows.Scan(&p.T, &p.Spend); err != nil {
+			return CostSummary{}, err
+		}
+		out.TimeSeries = append(out.TimeSeries, p)
+	}
+	return out, tsrows.Err()
+}

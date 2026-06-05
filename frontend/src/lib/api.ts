@@ -109,6 +109,44 @@ export interface ModelRollup {
   loadPercent: number; // % of total token volume (0-100)
 }
 
+// ---- Model time-series (GET /models/timeseries) ---------------------------
+
+export interface ModelTimeseriesPoint {
+  t: number;        // unix seconds (bucket start)
+  requests: number;
+  tokensOut: number;
+}
+
+export interface ModelTimeseriesResponse {
+  model: string;
+  step: number;     // bucket size in seconds
+  points: ModelTimeseriesPoint[];
+}
+
+// ---- Cost summary (GET /costs/summary) ------------------------------------
+
+export interface CostModelRow {
+  model: string;
+  spend: number;
+  requests: number;
+  tokensIn: number;
+  tokensOut: number;
+}
+
+export interface CostTimePoint {
+  t: number;        // unix seconds
+  spend: number;
+}
+
+export interface CostSummary {
+  totalSpend: number;
+  totalReqs: number;
+  tokensIn: number;
+  tokensOut: number;
+  models: CostModelRow[];
+  timeSeries: CostTimePoint[];
+}
+
 // ---- Request log rows (GET /requests) -------------------------------------
 
 export interface RequestRow {
@@ -230,6 +268,27 @@ export const api = {
       opts?.signal,
     );
     return models;
+  },
+
+  /** Bucketed time-series request and token data for a specific model (or all models if empty). */
+  async modelsTimeseries(
+    model: string,
+    range: RangeKey,
+    opts?: { nowMs?: number; signal?: AbortSignal },
+  ): Promise<ModelTimeseriesResponse> {
+    const win = rangeToWindow(range, opts?.nowMs);
+    const sp = new URLSearchParams({ start: String(win.start), end: String(win.end) });
+    if (model) sp.set('model', model);
+    return getJSON<ModelTimeseriesResponse>(`/models/timeseries?${sp.toString()}`, opts?.signal);
+  },
+
+  /** Aggregated cost data (totals, per-model, time-series) over the window. */
+  async costsSummary(
+    range: RangeKey,
+    opts?: { nowMs?: number; signal?: AbortSignal },
+  ): Promise<CostSummary> {
+    const win = rangeToWindow(range, opts?.nowMs);
+    return getJSON<CostSummary>(`/costs/summary?start=${win.start}&end=${win.end}`, opts?.signal);
   },
 
   /** Paginated request log rows (LiteLLM spend-logs backed). */
