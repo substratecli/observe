@@ -2,7 +2,7 @@
 # Build context is the repository root (see docker-compose `build: .`).
 # We preserve the repo's relative layout (frontend/ and brand/ as siblings under /app)
 # so that Vite's publicDir (../brand) and imports resolve identically to local dev.
-FROM node:20-alpine AS frontend-builder
+FROM node:26-alpine AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
