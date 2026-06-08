@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  
+  <text x="15" y="369"
+        font-family="Geist, system-ui, sans-serif"
+        font-weight="900"
+        font-size="420"
+        letter-spacing="-18.9"
+        fill="#000000">s</text>
+  <rect x="287" y="310" width="210" height="67" fill="#5BC8F0"/>
+</svg>

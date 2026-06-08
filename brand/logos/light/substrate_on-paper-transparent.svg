@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 240" width="1000" height="240">
+  
+  <text x="32" y="192"
+        font-family="Geist, system-ui, sans-serif"
+        font-weight="900"
+        font-size="172"
+        letter-spacing="-7.7"
+        fill="#000000">substrate</text>
+  <rect x="825" y="168" width="86" height="27" fill="#5BC8F0"/>
+</svg>

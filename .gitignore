@@ -1,0 +1,26 @@
+# Node / frontend
+node_modules/
+frontend/dist/
+
+# Go build artifacts and release binaries
+dist/
+backend/substrate-observe
+backend/backend
+backend/*.exe
+backend/dist/
+*.tar.gz
+
+# Env / local
+.env
+.DS_Store
+
+temp-openrouter.json
+
+# Internal design docs and reference prototype — not for public repo
+docs/design/
+docs/reference/
+
+# Internal agent profiles
+.github/agents/
+
+decisions.md

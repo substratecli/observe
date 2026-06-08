@@ -1,0 +1,162 @@
+[
+  {
+    "id": "nvidia-rtx-3090",
+    "vendor": "NVIDIA",
+    "name": "GeForce RTX 3090",
+    "tdpW": 350,
+    "typicalLoadW": 320,
+    "vendorClass": "consumer"
+  },
+  {
+    "id": "nvidia-rtx-4090",
+    "vendor": "NVIDIA",
+    "name": "GeForce RTX 4090",
+    "tdpW": 450,
+    "typicalLoadW": 380,
+    "vendorClass": "consumer"
+  },
+  {
+    "id": "nvidia-rtx-4080-super",
+    "vendor": "NVIDIA",
+    "name": "GeForce RTX 4080 SUPER",
+    "tdpW": 320,
+    "typicalLoadW": 275,
+    "vendorClass": "consumer"
+  },
+  {
+    "id": "nvidia-rtx-3080",
+    "vendor": "NVIDIA",
+    "name": "GeForce RTX 3080",
+    "tdpW": 320,
+    "typicalLoadW": 280,
+    "vendorClass": "consumer"
+  },
+  {
+    "id": "nvidia-rtx-5090",
+    "vendor": "NVIDIA",
+    "name": "GeForce RTX 5090",
+    "tdpW": 575,
+    "typicalLoadW": 480,
+    "vendorClass": "consumer"
+  },
+  {
+    "id": "nvidia-rtx-5070-ti",
+    "vendor": "NVIDIA",
+    "name": "GeForce RTX 5070 Ti",
+    "tdpW": 350,
+    "typicalLoadW": 290,
+    "vendorClass": "consumer"
+  },
+  {
+    "id": "nvidia-a100-pcie-80gb",
+    "vendor": "NVIDIA",
+    "name": "A100 PCIe 80GB",
+    "tdpW": 300,
+    "typicalLoadW": 250,
+    "vendorClass": "professional"
+  },
+  {
+    "id": "nvidia-a6000",
+    "vendor": "NVIDIA",
+    "name": "RTX A6000",
+    "tdpW": 300,
+    "typicalLoadW": 250,
+    "vendorClass": "professional"
+  },
+  {
+    "id": "nvidia-a100-sxm4-80gb",
+    "vendor": "NVIDIA",
+    "name": "A100 SXM4 80GB",
+    "tdpW": 400,
+    "typicalLoadW": 350,
+    "vendorClass": "professional"
+  },
+  {
+    "id": "nvidia-h100-pcie-80gb",
+    "vendor": "NVIDIA",
+    "name": "H100 PCIe 80GB",
+    "tdpW": 350,
+    "typicalLoadW": 300,
+    "vendorClass": "server"
+  },
+  {
+    "id": "nvidia-h200-141gb",
+    "vendor": "NVIDIA",
+    "name": "H200 141GB",
+    "tdpW": 500,
+    "typicalLoadW": 430,
+    "vendorClass": "server"
+  },
+  {
+    "id": "nvidia-h100-sxm4-80gb",
+    "vendor": "NVIDIA",
+    "name": "H100 SXM4 80GB",
+    "tdpW": 700,
+    "typicalLoadW": 600,
+    "vendorClass": "server"
+  },
+  {
+    "id": "amd-radeon-7900xtx",
+    "vendor": "AMD",
+    "name": "Radeon RX 7900 XTX",
+    "tdpW": 355,
+    "typicalLoadW": 310,
+    "vendorClass": "consumer"
+  },
+  {
+    "id": "amd-radeon-7900xt",
+    "vendor": "AMD",
+    "name": "Radeon RX 7900 XT",
+    "tdpW": 315,
+    "typicalLoadW": 260,
+    "vendorClass": "consumer"
+  },
+  {
+    "id": "amd-instinct-mi250x",
+    "vendor": "AMD",
+    "name": "Instinct MI250X",
+    "tdpW": 300,
+    "typicalLoadW": 260,
+    "vendorClass": "server"
+  },
+  {
+    "id": "amd-instinct-mi300x",
+    "vendor": "AMD",
+    "name": "Instinct MI300X",
+    "tdpW": 750,
+    "typicalLoadW": 650,
+    "vendorClass": "server"
+  },
+  {
+    "id": "apple-silicon-m1-max-64gb",
+    "vendor": "Apple",
+    "name": "M1 Max (64GB unified)",
+    "tdpW": 65,
+    "typicalLoadW": 50,
+    "vendorClass": "apple"
+  },
+  {
+    "id": "apple-silicon-m2-max-96gb",
+    "vendor": "Apple",
+    "name": "M2 Max (96GB unified)",
+    "tdpW": 75,
+    "typicalLoadW": 55,
+    "vendorClass": "apple"
+  },
+  {
+    "id": "apple-silicon-m3-max-128gb",
+    "vendor": "Apple",
+    "name": "M3 Max (128GB unified)",
+    "tdpW": 90,
+    "typicalLoadW": 70,
+    "vendorClass": "apple"
+  },
+  {
+    "id": "apple-silicon-m4-max-128gb",
+    "vendor": "Apple",
+    "name": "M4 Max (128GB unified)",
+    "tdpW": 105,
+    "typicalLoadW": 80,
+    "vendorClass": "apple"
+  }
+]
