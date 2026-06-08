@@ -1,0 +1,45 @@
+# LiteLLM proxy configuration for Substrate Observe.
+#
+# This file is the SINGLE point of model/provider configuration for the stack.
+# The `litellm` service in docker-compose.yml mounts it at /app/config.yaml and
+# runs `litellm --config /app/config.yaml --port 4000`.
+#
+# Secrets are NOT stored here. Values like `os.environ/AZURE_AI_API_KEY` are read
+# from the container environment, which docker-compose populates from `.env`
+# (git-ignored). See `.env.example` for the variables you must set.
+
+model_list:
+  # Local model served by LM Studio on the Windows host. Because LiteLLM runs
+  # INSIDE a container, it must reach the host via `host.docker.internal` — NOT
+  # `localhost` (which would resolve to the container itself). The litellm
+  # service in docker-compose.yml maps host.docker.internal -> host-gateway.
+  - model_name: local-copilot
+    litellm_params:
+      model: lm_studio/local-copilot # lm_studio/ + your model ID
+      api_base: http://host.docker.internal:1234/v1 # reaches LM Studio on your Windows host
+      api_key: "lm-studio" # LM Studio ignores this; LiteLLM needs a value
+
+litellm_settings:
+  # Prometheus is a built-in named integration; it goes in success/failure_callback.
+  success_callback: ["prometheus"]
+  failure_callback: ["prometheus"]
+  # Substrate Observe tool-call capture. A CustomLogger INSTANCE must be
+  # registered via `callbacks:` (NOT success_callback:). Only the callbacks key
+  # routes through initialize_callbacks_on_proxy, which resolves the dotted path
+  # via get_instance_fn and appends the instance to litellm.callbacks — the list
+  # whose CustomLogger members actually have async_log_success_event dispatched.
+  # Putting the instance in success_callback registers it but never fires it.
+  callbacks: ["substrate_callback.substrate_logger"]
+
+# Database persistence settings — required for /spend/logs API and Observe
+# spend-logs poller to capture request data in PostgreSQL.
+database_url: os.environ/DATABASE_URL   # reads from docker-compose DATABASE_URL env var
+enable_persist: true                    # tells LiteLLM to store requests in DB (default: false)
+
+# Optional proxy auth. By default the proxy runs keyless (matches the proven
+# local-model BYOK flow, which sets no provider API key). To require a key,
+# uncomment below and set LITELLM_MASTER_KEY in .env; clients must then send it
+# as their API key (Authorization: Bearer <key>) and the Observe spend-logs
+# poller will use the same value via the LITELLM_MASTER_KEY env var.
+# general_settings:
+#   master_key: os.environ/LITELLM_MASTER_KEY
