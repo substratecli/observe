@@ -1,0 +1,66 @@
+name: 🐛 Bug Report
+description: Something is not working as expected.
+labels: ["bug", "needs triage"]
+body:
+  - type: checkboxes
+    attributes:
+      label: Pre-flight checks
+      options:
+        - label: I have searched existing issues and this is not a duplicate
+          required: true
+        - label: I am running the latest release
+          required: true
+
+  - type: input
+    attributes:
+      label: Substrate Observe version
+      description: Found in the dashboard footer or `GET /health` response.
+      placeholder: "v0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    attributes:
+      label: How are you running the stack?
+      options:
+        - Docker Compose (full stack — includes LiteLLM)
+        - Docker Compose (dashboard only — external LiteLLM)
+        - Bare metal / manual
+      default: 0
+    validations:
+      required: true
+
+  - type: input
+    attributes:
+      label: Host architecture
+      placeholder: "linux/amd64, linux/arm64, etc."
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Click ...
+        3. See error
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Relevant logs
+      description: Paste `docker compose logs substrate-observe` output if applicable.
+      render: shell

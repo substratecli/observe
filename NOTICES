@@ -1,0 +1,84 @@
+Substrate Observe
+Copyright 2024–2025 Substrate CLI Contributors
+
+This product includes or makes use of the following third-party software and
+data sources, each subject to its own terms.
+
+---
+
+## Software Libraries
+
+### pgx — PostgreSQL Driver for Go
+https://github.com/jackc/pgx
+Copyright (c) 2013 Jack Christensen
+MIT License
+
+### Go standard library extensions (golang.org/x/*)
+https://pkg.go.dev/golang.org/x
+Copyright 2009 The Go Authors
+BSD 3-Clause License
+
+### React
+https://github.com/facebook/react
+Copyright (c) Meta Platforms, Inc. and affiliates
+MIT License
+
+### Vite
+https://github.com/vitejs/vite
+Copyright (c) 2019-present, VoidZero Inc. and Vite contributors
+MIT License
+
+### visx
+https://github.com/airbnb/visx
+Copyright (c) 2020 Airbnb
+MIT License
+
+### react-router-dom
+https://github.com/remix-run/react-router
+Copyright (c) React Training LLC 2015-2019, Remix Software Inc. 2020-2021,
+Shopify Inc. 2022-2023
+MIT License
+
+### react-markdown
+https://github.com/remarkjs/react-markdown
+Copyright (c) 2015 Espen Hovlandsdal
+MIT License
+
+---
+
+## Data Sources
+
+### OpenRouter Model Pricing
+https://openrouter.ai/api/v1/models
+
+Substrate Observe fetches live model pricing data from OpenRouter's public API
+at runtime (cached for 24 hours). This data is used solely to display estimated
+hosted-model cost comparisons. Substrate Observe is not affiliated with
+OpenRouter and this feature requires an active internet connection from the
+host running the backend.
+
+OpenRouter Terms of Service: https://openrouter.ai/terms
+
+### GPU Power Specifications
+GPU TDP (Thermal Design Power) values in the bundled hardware catalog
+(`backend/api/gpu-catalog.json`) are sourced from official manufacturer
+specification sheets:
+
+- NVIDIA GPU specifications: https://www.nvidia.com/en-us/geforce/graphics-cards/
+- AMD GPU specifications: https://www.amd.com/en/graphics
+- Apple Silicon specifications: https://www.apple.com/mac/
+
+Typical inference load estimates (`typicalLoadW`) are community-derived
+approximations and are not official manufacturer figures. NVIDIA, AMD, and
+Apple trademarks are the property of their respective owners.
+
+### Exchange Rates (Frankfurter)
+https://frankfurter.app
+
+Exchange rate data is fetched at runtime from Frankfurter, an open-source
+currency API (MIT Licence) backed by the European Central Bank (ECB) reference
+rates. ECB exchange rate data is freely available for non-commercial and
+commercial use.
+
+Frankfurter source: https://github.com/hakanensari/frankfurter
+ECB data terms: https://www.ecb.europa.eu/home/disclaimer/html/index.en.html
