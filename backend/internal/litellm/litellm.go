@@ -145,18 +145,29 @@ type SpendLog struct {
 	ProxyServerRequest json.RawMessage `json:"proxy_server_request,omitempty"` // nested request data with actual prompts
 }
 
-// FetchSpendLogs returns spend logs from the LiteLLM proxy. It fetches the
-// latest `limit` records (default 500) without date filtering, since LiteLLM's
-// start_date/end_date params are unreliable across versions. The caller is
-// responsible for filtering by timestamp using the poll cursor.
-func (c *Client) FetchSpendLogs(ctx context.Context, limit int) ([]SpendLog, error) {
-	if limit <= 0 {
-		limit = 500
-	}
-	params := url.Values{}
-	params.Set("limit", fmt.Sprintf("%d", limit))
+// v2 pagination bounds. page_size is capped at 100 by LiteLLM; maxSpendLogPages
+// bounds a single poll to 2000 records so a huge backlog cannot blow up either
+// side. Records are returned newest-first, so truncation drops the oldest in
+// the window; the next poll's cursor overlap picks them up.
+const (
+	spendLogsPageSize = 100
+	maxSpendLogPages  = 20
+	// spendLogsDateLayout is the timestamp format /spend/logs/v2 parses
+	// ("%Y-%m-%d %H:%M:%S", interpreted as UTC).
+	spendLogsDateLayout = "2006-01-02 15:04:05"
+)
 
-	u := c.baseURL + "/spend/logs?" + params.Encode()
+// spendLogsV2Page is the pagination envelope returned by GET /spend/logs/v2.
+type spendLogsV2Page struct {
+	Data       []SpendLog `json:"data"`
+	Total      int        `json:"total"`
+	Page       int        `json:"page"`
+	PageSize   int        `json:"page_size"`
+	TotalPages int        `json:"total_pages"`
+}
+
+// get issues an authenticated GET and returns the response body on HTTP 200.
+func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -174,13 +185,69 @@ func (c *Client) FetchSpendLogs(ctx context.Context, limit int) ([]SpendLog, err
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("litellm /spend/logs returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("litellm %s returned status %d", req.URL.Path, resp.StatusCode)
+	}
+	return body, nil
+}
+
+// FetchSpendLogsSince returns spend logs in [since, until] via the paginated
+// GET /spend/logs/v2 endpoint. The legacy GET /spend/logs endpoint MUST NOT be
+// used for bulk fetching: it has no limit parameter and returns the entire
+// LiteLLM_SpendLogs table when unfiltered, which grows without bound and made
+// the proxy re-serialize all-time history every poll (see issue #33).
+//
+// v2 rows intentionally omit the heavy columns (proxy_server_request,
+// response); callers needing prompts/responses fetch them per record with
+// FetchSpendLogDetail.
+func (c *Client) FetchSpendLogsSince(ctx context.Context, since, until time.Time) ([]SpendLog, error) {
+	var all []SpendLog
+	for page := 1; page <= maxSpendLogPages; page++ {
+		params := url.Values{}
+		params.Set("start_date", since.UTC().Format(spendLogsDateLayout))
+		params.Set("end_date", until.UTC().Format(spendLogsDateLayout))
+		params.Set("page", strconv.Itoa(page))
+		params.Set("page_size", strconv.Itoa(spendLogsPageSize))
+
+		body, err := c.get(ctx, c.baseURL+"/spend/logs/v2?"+params.Encode())
+		if err != nil {
+			return nil, err
+		}
+		var pg spendLogsV2Page
+		if err := json.Unmarshal(body, &pg); err != nil {
+			return nil, fmt.Errorf("decode spend logs page %d: %w", page, err)
+		}
+		all = append(all, pg.Data...)
+		if len(pg.Data) == 0 || page >= pg.TotalPages {
+			break
+		}
+		if page == maxSpendLogPages && pg.TotalPages > maxSpendLogPages {
+			log.Printf("LiteLLM poller: window has %d pages, fetched first %d (%d records); remainder picked up by cursor overlap",
+				pg.TotalPages, maxSpendLogPages, len(all))
+		}
+	}
+	return all, nil
+}
+
+// FetchSpendLogDetail returns the full spend-log row — including the heavy
+// proxy_server_request and response columns that /spend/logs/v2 omits — for a
+// single request via the scoped legacy endpoint GET /spend/logs?request_id=.
+// With a request_id filter that endpoint runs an indexed find, not the
+// unbounded full-table scan. Returns ok=false when no row matched.
+func (c *Client) FetchSpendLogDetail(ctx context.Context, requestID string) (SpendLog, bool, error) {
+	params := url.Values{}
+	params.Set("request_id", requestID)
+	body, err := c.get(ctx, c.baseURL+"/spend/logs?"+params.Encode())
+	if err != nil {
+		return SpendLog{}, false, err
 	}
 	var logs []SpendLog
 	if err := json.Unmarshal(body, &logs); err != nil {
-		return nil, fmt.Errorf("decode spend logs: %w", err)
+		return SpendLog{}, false, fmt.Errorf("decode spend log detail: %w", err)
 	}
-	return logs, nil
+	if len(logs) == 0 {
+		return SpendLog{}, false, nil
+	}
+	return logs[0], true, nil
 }
 
 // completionCallTypes is the allowlist of LiteLLM call_type values that
@@ -402,8 +469,10 @@ func StartPoller(ctx context.Context, c *Client, store *db.Store, interval time.
 //   - cursor exists: only records with startTime >= cursor - 1h are processed
 //   - no cursor:     bootstrap with records from the last 24h
 //
-// LiteLLM's start_date/end_date filter is unreliable across versions, so we
-// fetch the latest 500 records without date params and filter in Go.
+// Discovery uses the paginated /spend/logs/v2 endpoint with a server-side date
+// window, so per-poll cost is proportional to the window — never to all-time
+// history. v2 rows omit prompts/responses, so for each record that passes the
+// skip filters the full row is fetched individually via FetchSpendLogDetail.
 // The cursor is advanced to end only after a successful upsert.
 func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 	end := time.Now().UTC()
@@ -417,24 +486,34 @@ func (c *Client) pollOnce(ctx context.Context, store *db.Store) {
 		}
 	}
 
-	allLogs, err := c.FetchSpendLogs(ctx, 500)
+	allLogs, err := c.FetchSpendLogsSince(ctx, cutoff, end)
 	if err != nil {
 		log.Printf("LiteLLM poller: fetch failed: %v", err)
 		return
 	}
-	log.Printf("LiteLLM poller: fetched %d spend logs (filtering since %s)",
+	log.Printf("LiteLLM poller: fetched %d spend logs (window since %s)",
 		len(allLogs), cutoff.Format("2006-01-02T15:04:05"))
 
 	out := make([]db.RequestLog, 0, len(allLogs))
 	skipped := make(map[string]int) // reason → count
 	for _, l := range allLogs {
-		// Filter to records within our window before attempting to convert.
+		// Belt-and-braces window check on top of the server-side date filter.
 		ts := parseTime(l.StartTime)
 		if !ts.IsZero() && ts.Before(cutoff) {
 			skipped["too_old"]++
 			continue
 		}
 		if rl, ok := ToRequestLog(l); ok {
+			// The v2 row passed all filters but lacks the heavy columns
+			// (prompts, response, tool calls). Fetch the full row; on any
+			// failure fall back to the light row rather than dropping it.
+			if detail, found, derr := c.FetchSpendLogDetail(ctx, l.RequestID); derr != nil {
+				log.Printf("LiteLLM poller: detail fetch failed for %s: %v (using summary row)", l.RequestID, derr)
+			} else if found {
+				if drl, dok := ToRequestLog(detail); dok {
+					rl = drl
+				}
+			}
 			out = append(out, rl)
 		} else {
 			ct := strings.ToLower(strings.TrimSpace(l.CallType))
