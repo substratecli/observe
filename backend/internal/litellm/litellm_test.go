@@ -284,29 +284,121 @@ func TestToRequestLogWithToolCalls(t *testing.T) {
 	}
 }
 
-// TestFetchSpendLogsNoDateFilter documents that FetchSpendLogs no longer uses
-// start_date/end_date params (LiteLLM's date filter is unreliable across versions).
-// Timestamp-based filtering is done in Go using the poll cursor instead.
-func TestFetchSpendLogsNoDateFilter(t *testing.T) {
-	// Verify FetchSpendLogs calls /spend/logs with only a limit param.
-	var gotURL string
+// TestFetchSpendLogsSincePaginates verifies discovery goes through the
+// paginated /spend/logs/v2 endpoint with a server-side date window, walking
+// all pages. The legacy unfiltered /spend/logs (full-table scan, no limit
+// support) must never be hit — that caused unbounded proxy memory/network
+// growth (issue #33).
+func TestFetchSpendLogsSincePaginates(t *testing.T) {
+	var urls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotURL = r.URL.String()
+		urls = append(urls, r.URL.String())
+		if r.URL.Path != "/spend/logs/v2" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("page") {
+		case "1":
+			_, _ = w.Write([]byte(`{"data":[{"request_id":"r1"},{"request_id":"r2"}],"total":3,"page":1,"page_size":2,"total_pages":2}`))
+		case "2":
+			_, _ = w.Write([]byte(`{"data":[{"request_id":"r3"}],"total":3,"page":2,"page_size":2,"total_pages":2}`))
+		default:
+			t.Errorf("unexpected page %q", r.URL.Query().Get("page"))
+		}
+	}))
+	defer srv.Close()
+
+	since := time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC)
+	until := time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC)
+	c := NewClient(srv.URL, "")
+	logs, err := c.FetchSpendLogsSince(context.Background(), since, until)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(logs) != 3 {
+		t.Errorf("logs len = %d, want 3 (both pages)", len(logs))
+	}
+	if len(urls) != 2 {
+		t.Fatalf("requests = %d, want 2", len(urls))
+	}
+	// Server-side window must be passed in LiteLLM's expected format.
+	first := urls[0]
+	if !strings.Contains(first, "start_date=2024-05-01+10%3A00%3A00") {
+		t.Errorf("missing/incorrect start_date in %q", first)
+	}
+	if !strings.Contains(first, "end_date=2024-05-01+12%3A00%3A00") {
+		t.Errorf("missing/incorrect end_date in %q", first)
+	}
+	if !strings.Contains(first, "page_size=100") {
+		t.Errorf("missing page_size in %q", first)
+	}
+}
+
+// TestFetchSpendLogsSinceStopsOnEmptyPage guards against looping forever when
+// the server reports more pages than it returns data for.
+func TestFetchSpendLogsSinceStopsOnEmptyPage(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[],"total":0,"page":1,"page_size":100,"total_pages":99}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "")
+	logs, err := c.FetchSpendLogsSince(context.Background(), time.Now().Add(-time.Hour), time.Now())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(logs) != 0 || calls != 1 {
+		t.Errorf("logs=%d calls=%d, want 0 logs after exactly 1 call", len(logs), calls)
+	}
+}
+
+// TestFetchSpendLogDetail verifies the per-record detail fetch uses the
+// scoped (indexed) legacy endpoint and surfaces the heavy columns.
+func TestFetchSpendLogDetail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/spend/logs" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("request_id"); got != "req-42" {
+			t.Errorf("request_id = %q, want req-42", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"request_id":"req-42","proxy_server_request":{"messages":[{"role":"user","content":"hi"}]},"response":{"model":"qwen2.5"}}]`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "")
+	detail, found, err := c.FetchSpendLogDetail(context.Background(), "req-42")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !found {
+		t.Fatal("expected found=true")
+	}
+	if detail.RequestID != "req-42" || len(detail.ProxyServerRequest) == 0 || len(detail.Response) == 0 {
+		t.Errorf("detail missing heavy fields: %+v", detail)
+	}
+}
+
+// TestFetchSpendLogDetailNotFound verifies an empty result yields ok=false
+// without error, so the poller falls back to the summary row.
+func TestFetchSpendLogDetailNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[]`))
 	}))
 	defer srv.Close()
 
 	c := NewClient(srv.URL, "")
-	_, err := c.FetchSpendLogs(context.Background(), 10)
+	_, found, err := c.FetchSpendLogDetail(context.Background(), "missing")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if strings.Contains(gotURL, "start_date") || strings.Contains(gotURL, "end_date") {
-		t.Errorf("FetchSpendLogs must not use date params; got URL %q", gotURL)
-	}
-	if !strings.Contains(gotURL, "limit=10") {
-		t.Errorf("FetchSpendLogs should pass limit param; got URL %q", gotURL)
+	if found {
+		t.Error("expected found=false for empty result")
 	}
 }
 
