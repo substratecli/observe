@@ -19,7 +19,7 @@ COPY backend/ ./
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o substrate-observe .
 
 # Stage 3: Serve frontend + backend
-FROM alpine:3.19
+FROM alpine:3.24
 WORKDIR /app
 RUN apk add --no-cache ca-certificates && \
     addgroup -S nonroot && adduser -S nonroot -G nonroot
